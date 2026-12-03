@@ -217,7 +217,7 @@ public class QuizRepository {
             filter = " AND q.course_id = ?";
             arguments.add(courseId);
         } else if (publicByDefault) {
-            filter = " AND NOT EXISTS (SELECT 1 FROM courses c WHERE c.id = q.course_id AND c.visibility = 'class')";
+            filter = " AND NOT EXISTS (SELECT 1 FROM courses c WHERE c.id = q.course_id AND c.visibility IN ('class', 'personal'))";
         }
         scope.ifPresent(value -> arguments.addAll(value.arguments()));
         arguments.add(size);

@@ -6,7 +6,7 @@ import DfsTraversalVisualizer from '../components/resource/DfsTraversalVisualize
 import SplitText from '../components/SplitText.vue';
 import ResourceDetailRenderer from '../components/ResourceDetailRenderer.vue';
 import CoursePdfPreview from '../components/CoursePdfPreview.vue';
-import { getCourses, getKnowledgePoints, learningCourses, requestedCourseId } from '../api/course';
+import { getCourses, getKnowledgePoints, isPdfCourse, learningCourses, requestedCourseId } from '../api/course';
 import { getStoredUser } from '../api/auth';
 import { getCurrentProfile } from '../api/profile';
 import { generateResources, getResourceDetail, listResources, recordResourceInteraction, resourcesFromTask } from '../api/resource';
@@ -33,8 +33,9 @@ const SELECTABLE_DIFFICULTIES: Array<{ value: 'basic' | 'medium' | 'advanced'; l
   { value: 'advanced', label: '进阶' },
 ];
 
-defineEmits<{
+const emit = defineEmits<{
   navigate: [page: PageKey];
+  initialIntentConsumed: [];
 }>();
 
 interface ResourceStage {
@@ -59,6 +60,7 @@ interface ResourceItem {
   tone: 'teal' | 'amber' | 'coral' | 'blue';
 }
 
+const props = defineProps<{ initialIntent?: { courseId: number; goal: string } | null }>();
 const profile = ref<Profile | null>(null);
 const isGenerating = ref(false);
 const progress = ref(0);
@@ -71,11 +73,12 @@ const selectedDetail = ref<ResourceDetail | null>(null);
 const courses = ref<Course[]>([]);
 const selectedCourseId = ref<number | null>(null);
 const selectedCourse = computed(() => courses.value.find((course) => course.id === selectedCourseId.value));
-const classCourse = computed(() => selectedCourse.value?.visibility === 'class');
-const showCourseSelector = computed(() => courses.value.some((course) => course.visibility === 'class') || (courses.value.length > 0 && !selectedCourseId.value));
-const resourceTaskScope = computed(() => classCourse.value ? `${RESOURCE_TASK_SCOPE}:${selectedCourseId.value}` : RESOURCE_TASK_SCOPE);
+const pdfCourse = computed(() => isPdfCourse(selectedCourse.value));
+const showCourseSelector = computed(() => courses.value.some(isPdfCourse) || (courses.value.length > 0 && !selectedCourseId.value));
+const resourceTaskScope = computed(() => pdfCourse.value ? `${RESOURCE_TASK_SCOPE}:${selectedCourseId.value}` : RESOURCE_TASK_SCOPE);
 const courseTopics = ref<KnowledgePoint[]>([]);
 const selectedTopic = ref('');
+const requestedGoal = ref('');
 const switchingCourse = ref(false);
 const preview = ref<InstanceType<typeof CoursePdfPreview> | null>(null);
 const modelRuntime = ref<ModelRuntime | null>(null);
@@ -125,11 +128,13 @@ const stages = ref<ResourceStage[]>([
 
 const resources = ref<ResourceItem[]>([]);
 
-const primaryWeakPoint = computed(() => classCourse.value ? selectedTopic.value : profile.value?.weakPoints[0] || '');
+const primaryWeakPoint = computed(() => pdfCourse.value ? selectedTopic.value : profile.value?.weakPoints[0] || '');
 const selectedCourseName = computed(() => selectedCourse.value?.name || '');
 const course = computed(() => selectedCourseName.value || '课程加载中');
 const targetPoint = computed(() =>
-  primaryWeakPoint.value ? `为“${primaryWeakPoint.value}”生成专项资源包` : '基于当前课程生成资源包',
+  (pdfCourse.value && requestedGoal.value.trim()) || (
+    primaryWeakPoint.value ? `为“${primaryWeakPoint.value}”生成专项资源包` : '基于当前课程生成资源包'
+  ),
 );
 const evidence = computed(() => [
   {
@@ -436,6 +441,7 @@ const runGeneration = async () => {
 const refreshCourse = async () => {
   switchingCourse.value = true;
   selectedTopic.value = '';
+  requestedGoal.value = '';
   courseTopics.value = [];
   resources.value = [];
   errorMessage.value = '';
@@ -443,9 +449,8 @@ const refreshCourse = async () => {
   resetStagesForTask();
   try {
     if (!selectedCourseId.value) return;
-    if (classCourse.value) {
+    if (pdfCourse.value) {
       courseTopics.value = await getKnowledgePoints(selectedCourseId.value);
-      selectedTopic.value = courseTopics.value[0]?.name ?? '';
     }
     await loadExistingResources();
     const pendingTaskId = restoreActiveTask(resourceTaskScope.value);
@@ -458,6 +463,8 @@ const refreshCourse = async () => {
 };
 
 onMounted(async () => {
+  const intent = props.initialIntent;
+  if (intent) emit('initialIntentConsumed');
   try {
     const [courseRows, profileResult] = await Promise.all([getCourses(), getCurrentProfile().catch(() => null)]);
     courses.value = learningCourses(courseRows);
@@ -471,6 +478,7 @@ onMounted(async () => {
     }
     profile.value = profileResult?.profile ?? null;
     await refreshCourse();
+    if (intent?.courseId === selectedCourseId.value) requestedGoal.value = intent.goal.slice(0, 500);
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '课程资源加载失败';
   }
@@ -505,7 +513,8 @@ onUnmounted(() => {
           </div>
           <div>
             <span>知识点目标</span>
-            <select v-if="classCourse && courseTopics.length" v-model="selectedTopic" aria-label="选择资源知识点" :disabled="isGenerating || switchingCourse">
+            <select v-if="pdfCourse && courseTopics.length" v-model="selectedTopic" aria-label="选择资源知识点" :disabled="isGenerating || switchingCourse">
+              <option value="">整门课</option>
               <option v-for="topic in courseTopics" :key="topic.id" :value="topic.name">{{ topic.name }}</option>
             </select>
             <strong v-else>{{ targetPoint }}</strong>
@@ -519,6 +528,10 @@ onUnmounted(() => {
             <em class="preference">{{ profile?.resourcePreference.join(' / ') || '暂无资源偏好' }}</em>
           </div>
         </div>
+        <label v-if="pdfCourse" class="course-goal">
+          <span>学习目标（选填）</span>
+          <input v-model="requestedGoal" maxlength="500" :disabled="isGenerating || switchingCourse" placeholder="例如：用两份讲义对比可重复读和串行化" />
+        </label>
         <div class="resource-request-controls">
           <div class="brief-tags" aria-label="选择资源类型">
             <button
@@ -712,6 +725,25 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.course-goal {
+  display: grid;
+  gap: 6px;
+  margin-block: 12px;
+  color: var(--color-ink);
+  font-size: .9rem;
+  font-weight: 650;
+}
+.course-goal input {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid #bcd7cc;
+  border-radius: 11px;
+  background: #f8fcf9;
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+}
 .resource-redesign {
   min-height: calc(100vh - 72px);
   overflow-x: hidden;

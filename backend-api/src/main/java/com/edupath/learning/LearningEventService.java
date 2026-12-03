@@ -37,8 +37,8 @@ public class LearningEventService {
                 continue;
             }
             courseAccess.requireReadable(command.courseId());
-            boolean isClassEvidence = command.evidenceWeight() > 0 && courseAccess.isClassCourse(command.courseId());
-            int previousScore = isClassEvidence ? learningEventRepository.classMastery(studentId, command.courseId(),
+            boolean isCourseEvidence = command.evidenceWeight() > 0 && courseAccess.isPdfCourse(command.courseId());
+            int previousScore = isCourseEvidence ? learningEventRepository.classMastery(studentId, command.courseId(),
                     command.knowledgePoint(), command.eventType(), 0).masteryScore() : 0;
             String eventId = "learn_" + UUID.randomUUID().toString().replace("-", "");
             boolean inserted = learningEventRepository.insert(
@@ -48,7 +48,7 @@ public class LearningEventService {
                 continue;
             }
             eventIds.add(eventId);
-            if (isClassEvidence) {
+            if (isCourseEvidence) {
                 masteryUpdates.add(learningEventRepository.classMastery(studentId, command.courseId(),
                         command.knowledgePoint(), command.eventType(), previousScore));
             } else if (command.evidenceWeight() > 0) {

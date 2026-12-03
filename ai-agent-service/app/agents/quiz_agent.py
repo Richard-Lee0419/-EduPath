@@ -141,7 +141,8 @@ class QuizAgent:
             options = distractors[:3]
             position = (index + 1) % 4
             options.insert(position, correct)
-            location = f"第 {source.page} 页" if source.page else source.title
+            title = deidentify_text(source.title).strip() or "课程讲义"
+            location = f"《{title}》第 {source.page} 页" if source.page else title
             questions.append(QuizQuestionDraft(
                 question_order=index + 1,
                 difficulty=difficulty,

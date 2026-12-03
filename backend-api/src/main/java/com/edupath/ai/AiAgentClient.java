@@ -139,7 +139,7 @@ public class AiAgentClient {
         payload.put("difficulty", request.normalizedDifficulty());
         payload.put("goal", request.goal() == null ? "" : request.goal());
         payload.put("student_profile", studentProfile == null ? Map.of() : studentProfile);
-        return localCoursePayload(payload);
+        return teachingPayload(payload);
     }
 
     private void pauseResourcePolling(String taskId) {
@@ -268,7 +268,7 @@ public class AiAgentClient {
         payload.put("difficulty", request.difficulty() == null ? "basic" : request.difficulty());
         payload.put("question_count", request.questionCount() == null ? 3 : request.questionCount());
         payload.put("student_profile", studentProfile == null ? Map.of() : studentProfile);
-        return postForMap("/quiz/generate", localCoursePayload(payload));
+        return postForMap("/quiz/generate", teachingPayload(payload));
     }
 
     public Map<String, Object> analyzeEvaluation(Map<String, Object> payload) {
@@ -283,24 +283,33 @@ public class AiAgentClient {
         return postForMap("/resource/repair", localCoursePayload(payload));
     }
 
+    private Map<String, Object> teachingPayload(Map<String, Object> payload) {
+        Map<String, Object> scoped = localCoursePayload(payload);
+        if (Boolean.TRUE.equals(scoped.get("local_only")) && scoped.get("course_id") instanceof Number id
+                && courseAccess != null && courseAccess.courseModelAllowed(id.longValue())) {
+            scoped.put("course_model_allowed", true);
+        }
+        return scoped;
+    }
+
     private Map<String, Object> localCoursePayload(Map<String, Object> payload) {
         if (payload == null) return Map.of();
         if (courseAccess == null) return payload;
         Object candidate = payload.get("course_ids");
-        boolean classCourse = isClassCourse(payload.get("course_id"))
-                || (candidate instanceof List<?> list && list.stream().anyMatch(this::isClassCourse));
-        if (!classCourse) return payload;
+        boolean pdfCourse = isPdfCourse(payload.get("course_id"))
+                || (candidate instanceof List<?> list && list.stream().anyMatch(this::isPdfCourse));
+        if (!pdfCourse) return payload;
         Map<String, Object> scoped = new LinkedHashMap<>(payload);
         scoped.put("local_only", true);
         return scoped;
     }
 
-    private boolean isClassCourse(Object value) {
-        return value instanceof Number id && courseAccess.isClassCourse(id.longValue());
+    private boolean isPdfCourse(Object value) {
+        return value instanceof Number id && courseAccess.isPdfCourse(id.longValue());
     }
 
     private List<String> scopedTopicNames(Integer courseId, List<Integer> pointIds, List<String> names) {
-        if (courseAccess != null && pointIds != null && !pointIds.isEmpty() && isClassCourse(courseId)) {
+        if (courseAccess != null && pointIds != null && !pointIds.isEmpty() && isPdfCourse(courseId)) {
             return courseCatalog.requireTopicNames(courseId, pointIds);
         }
         return names == null ? List.of() : names;
@@ -347,6 +356,26 @@ public class AiAgentClient {
             log.info("ai_call method=POST uri={} duration_ms={} status=success", uri, System.currentTimeMillis() - start);
             return response;
         } catch (RestClientException exception) {
+            if (Boolean.TRUE.equals(payload.get("local_only"))) {
+                if ("/quiz/generate".equals(uri) && Boolean.TRUE.equals(payload.get("course_model_allowed"))
+                        && exception instanceof RestClientResponseException response
+                        && response.getStatusCode().value() == 422) {
+                    boolean unavailable = "{\"detail\":\"COURSE_MODEL_UNAVAILABLE\"}".equals(
+                            response.getResponseBodyAsString().replaceAll("\\s+", ""));
+                    throw new ExternalServiceException("AI 服务", unavailable ? "网站 AI 尚未配置，暂时无法生成本课程的测验。"
+                            : "本次未生成通过题目复核的测验，请选择更具体的知识点或稍后重试。");
+                }
+                if ("/tutor/chat".equals(uri) && exception instanceof RestClientResponseException response
+                        && response.getStatusCode().value() == 422
+                        && "{\"detail\":\"COURSE_EVIDENCE_NOT_FOUND\"}".equals(
+                                response.getResponseBodyAsString().replaceAll("\\s+", ""))) {
+                    throw new ExternalServiceException("AI 服务",
+                            "当前课程资料未找到和这个问题相关的内容。请换用讲义中的术语，或补充对应章节。");
+                }
+                // Upstream validation messages may echo private course text.
+                log.warn("scoped_ai_call_failed uri={} error_type={}", uri, exception.getClass().getSimpleName());
+                throw new ExternalServiceException("AI 服务", "课程处理服务暂不可用，请稍后重试");
+            }
             log.warn(
                     "ai_call method=POST uri={} duration_ms={} status=failed error={}",
                     uri,

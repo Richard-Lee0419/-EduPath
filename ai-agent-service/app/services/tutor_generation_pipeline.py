@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from app.agents.knowledge_agent import KnowledgeAgent
 from app.agents.safety_agent import SafetyAgent
 from app.agents.tutor_agent import TutorAgent
-from app.rag.lexical_retrieval import has_query_overlap
+from app.rag.lexical_retrieval import CourseQuery, has_query_overlap
 from app.rag.retriever import RagEvidence
 from app.schemas.resource_schema import ModelCallRecord, ModelRuntime, ResourceEvidence, SafetyReview
 from app.schemas.tutor_schema import TutorAnswerDraft, TutorChatRequest, TutorChatResponse, TutorCitation
@@ -19,6 +19,10 @@ from app.services.task_manager import task_manager
 
 
 log = logging.getLogger(__name__)
+
+
+class InsufficientCourseEvidence(LLMGatewayError):
+    pass
 
 
 class TutorGenerationPipeline:
@@ -46,13 +50,14 @@ class TutorGenerationPipeline:
             request.course_id, safe_question, top_k=5, require_relevance=request.local_only
         )
         if not evidence:
+            if request.local_only:
+                raise InsufficientCourseEvidence("No relevant evidence in the selected course")
             raise LLMGatewayError("KnowledgeAgent returned no evidence for tutor answer")
 
-        baseline = (
-            _evidence_only_fallback(request.answer_mode, evidence, safe_question)
-            if request.local_only
-            else self.tutor_agent.answer(safe_question, request.answer_mode, evidence)
-        )
+        if request.local_only:
+            baseline = _course_pdf_answer(request.answer_mode, evidence, safe_question)
+        else:
+            baseline = self.tutor_agent.answer(safe_question, request.answer_mode, evidence)
         baseline = _validated_answer(baseline, evidence)
         calls: list[ModelCallRecord] = []
         answer = baseline
@@ -413,6 +418,62 @@ def _evidence_only_fallback(
         ),
         evidence,
     )
+
+
+def _course_pdf_answer(answer_mode: str, evidence: list[RagEvidence], question: str) -> TutorAnswerDraft:
+    query = CourseQuery(question)
+    passages: list[tuple[RagEvidence, str, set[str]]] = []
+    for item in evidence:
+        if item.page is None:
+            continue
+        for sentence in re.split(r"\n+|(?<=[。！？；])|(?<=[.!?])\s+", deidentify_text(item.content)):
+            excerpt = " ".join(sentence.split()).strip()
+            if len(excerpt) >= 4 and (matches := query.match(excerpt)):
+                passages.append((item, excerpt, matches))
+    if not passages:
+        return _evidence_only_fallback(answer_mode, evidence, question)
+    passages.sort(key=lambda entry: query.strength(entry[2]), reverse=True)
+
+    selected: list[tuple[RagEvidence, str]] = []
+    covered: set[str] = set()
+    for item, excerpt, matches in passages:
+        if covered.issuperset(matches):
+            continue
+        # Keep the matched text visible even in a long PDF sentence.
+        excerpt = _excerpt_around_match(excerpt, matches)
+        selected.append((item, excerpt))
+        covered.update(matches)
+        if len(selected) >= (1 if answer_mode in {"hint", "socratic"} else 3):
+            break
+
+    advice = {
+        "summary": "与问题直接相关的讲义内容",
+        "hint": "先阅读这条线索，找出可以用于推导的条件",
+        "socratic": "这段讲义给了哪些条件？你能据此判断哪一步？",
+        "code_first": "先核对资料中的操作或实现依据",
+    }.get(answer_mode, "按讲义证据梳理")
+    lines = []
+    for index, (item, excerpt) in enumerate(selected, start=1):
+        title = deidentify_text(item.title).strip() or "课程资料"
+        lines.append(f"{index}. **《{title}》第 {item.page} 页**\n\n   {excerpt}")
+    answer_markdown = "**" + advice + "**\n\n" + "\n\n".join(lines) + "\n\n打开引用页可核对完整上下文。"
+    return TutorAnswerDraft(
+        answer_markdown=answer_markdown,
+        steps=["对照讲义的相关段落", "打开引用页核对适用条件"],
+        citations=[
+            TutorCitation(answer_fragment=excerpt, evidence_chunk_ids=[item.chunk_id])
+            for item, excerpt in selected
+        ],
+        confidence=min(max(selected[0][0].score, 0.35), 0.72),
+    )
+
+
+def _excerpt_around_match(text: str, matches: set[str]) -> str:
+    if len(text) <= 300:
+        return text
+    location = min(text.lower().find(term) for term in matches)
+    start = max(0, location - 60)
+    return text[start:start + 300].strip()
 
 
 def _best_fallback_evidence(evidence: list[RagEvidence], question: str) -> RagEvidence:

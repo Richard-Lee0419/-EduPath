@@ -403,7 +403,7 @@ public class ResourceQualityRepairService {
         payload.put("repair_id", repair.repairId());
         payload.put("resource_id", resource.resourceId());
         payload.put("course_id", resource.courseId());
-        if (courseAccess.isClassCourse(resource.courseId())) {
+        if (courseAccess.isPdfCourse(resource.courseId())) {
             payload.put("local_only", true);
         }
         payload.put("resource", storedResource);

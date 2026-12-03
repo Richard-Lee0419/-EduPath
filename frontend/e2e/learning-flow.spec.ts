@@ -240,7 +240,7 @@ test('student learning loop survives page reloads', async ({ page, request }, in
   });
 });
 
-test('teacher sees a Safety-refused upload as failed', async ({ page, request }) => {
+test('teacher sees a Safety-refused upload as failed', async ({ page, request }, info) => {
   await login(page, 'teacher', '123456');
   await page.goto('/knowledge-base');
   const filename = `browser-refused-${randomUUID()}.md`;
@@ -256,9 +256,9 @@ test('teacher sees a Safety-refused upload as failed', async ({ page, request })
   const documentId = result.data.document_id;
   try {
     await expect(page.getByRole('alert')).toContainText('资料未进入可检索知识库');
-    await expect(page.locator('.document-row').filter({ hasText: filename })).toContainText('failed');
+    await expect(page.locator('.document-row').filter({ hasText: filename })).toContainText('索引失败');
     await page.reload();
-    await expect(page.locator('.document-row').filter({ hasText: filename })).toContainText('failed');
+    await expect(page.locator('.document-row').filter({ hasText: filename })).toContainText('索引失败');
   } finally {
     const token = await page.evaluate(() => localStorage.getItem('edupath_token') || '');
     expect(token).not.toBe('');
@@ -317,6 +317,9 @@ test('teacher sees a Safety-refused upload as failed', async ({ page, request })
     await expect(manager.getByRole('button', { name: '查看原文', exact: true })).toHaveCount(2);
     await manager.getByRole('checkbox', { name: className }).check();
     await manager.getByRole('button', { name: '发布课程', exact: true }).click();
+    await expect(manager.getByRole('button', { name: '更新发布班级', exact: true })).toBeVisible();
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    await page.screenshot({ path: info.outputPath('teacher-course-desktop.png'), fullPage: true, animations: 'disabled' });
     await expect(manager.getByRole('button', { name: '撤回课程' })).toBeVisible();
 
     for (const student of [member, classmate]) {
@@ -349,6 +352,17 @@ test('teacher sees a Safety-refused upload as failed', async ({ page, request })
     for (const label of ['智能辅导', '生成学习资源', '课程测验', '学习路径']) {
       await expect(entry.getByRole('link', { name: label })).toBeVisible();
     }
+    await expect(page.getByRole('heading', { name: '讲义内容预览' })).toBeVisible();
+    await expect(page.locator('.quote-snippet')).toHaveCount(1);
+    await expect(page.locator('.quote-snippet')).toContainText('校准讲义.pdf');
+    const excerpts = `${backend}/api/kb/courses/${courseId}/excerpts`;
+    expect((await request.get(excerpts, { headers: outsider.headers })).status()).toBe(404);
+    await page.getByRole('searchbox', { name: '检索真实课程知识' }).fill('eigenvalue decomposition');
+    await page.getByRole('button', { name: '检索证据' }).click();
+    await expect(page.getByText(/本次提问未匹配到讲义片段/)).toBeVisible();
+    await page.getByRole('searchbox', { name: '检索真实课程知识' }).fill('reference lamp');
+    await page.getByRole('button', { name: '检索证据' }).click();
+    await expect(page.locator('.quote-snippet').getByRole('button', { name: '查看 PDF 第 2 页' })).toBeVisible();
     await entry.getByRole('link', { name: '智能辅导' }).click();
     await expect(page.getByLabel('选择智能辅导课程')).toHaveValue(String(courseId));
     const question = 'What is spectral calibration and how do I use a reference lamp?';
@@ -499,7 +513,8 @@ test('review link opens both roles in the same course and keeps the administrato
     const course = reviewer.getByRole('region', { name: '我的班级课程' }).getByRole('article').filter({ hasText: name });
     await expect(course).toBeVisible();
     await course.getByRole('link', { name: '进入课程' }).click();
-    await expect(reviewer.getByText('评委示例讲义.pdf', { exact: true })).toBeVisible();
+    await expect(reviewer.locator('.document-row').getByText('评委示例讲义.pdf', { exact: true })).toBeVisible();
+    await expect(reviewer.locator('.quote-snippet').getByText('评委示例讲义.pdf', { exact: true })).toBeVisible();
     await reviewer.getByRole('link', { name: '智能辅导' }).click();
     await reviewer.locator('.tutor-composer input').fill('What is spectral calibration and what is a reference lamp?');
     await reviewer.locator('.tutor-composer button[type=submit]').click();
@@ -541,6 +556,8 @@ test('ordinary login offers both review roles when the demo environment allows o
   await expect(page).toHaveURL(/\/teacher-insights$/);
   const manager = page.getByRole('region', { name: '班级课程管理' });
   await expect(manager.getByLabel('课程名称')).toHaveValue('Cache 地址拆分 · 演示课');
+  await expect(manager.getByLabel('添加到班级').locator('option', { hasText: '测试2班' })).toHaveCount(1);
+  await expect(page.locator('.insight-kpis').getByText('20', { exact: true })).toBeVisible();
   await expect(manager.getByText(/班级学生：示例学生 A.*示例学生 B/)).toBeVisible();
   await manager.getByLabel('选择示例学生').selectOption({ label: '示例学生 C' });
   await manager.getByRole('button', { name: '添加学生' }).click();
@@ -563,4 +580,87 @@ test('ordinary login offers both review roles when the demo environment allows o
   await expect(page.getByLabel('上传课程 PDF')).toBeVisible();
   await page.reload();
   await expect(page.getByLabel('上传课程 PDF')).toBeVisible();
+});
+
+test('a student builds a private course from two PDFs and uses the normal learning tools', async ({ page, request }, info) => {
+  const student = await classStudent(request);
+  const other = await classStudent(request);
+  await login(page, student.user.username, student.password);
+  await page.goto('/personal-pdf');
+  await expect(page.getByRole('heading', { name: '我的自建课程' })).toBeVisible();
+  await page.getByRole('button', { name: '新建个人课程' }).click();
+  await page.getByLabel('课程名称').fill('数据库事务课程');
+  await page.getByLabel('知识点（每行一项）').fill('Transaction isolation');
+  await page.getByRole('button', { name: '创建课程', exact: true }).click();
+  await expect(page.getByRole('button', { name: '启用课程' })).toBeDisabled();
+  await page.getByLabel('选择课程 PDF（可多选）').setInputFiles([
+    {
+      name: 'Transactions.pdf',
+      mimeType: 'application/pdf',
+      buffer: coursePdf('Introduction to relational databases.', 'Transaction isolation keeps concurrent transactions from exposing uncommitted writes. Read committed prevents dirty reads.'),
+    },
+    {
+      name: 'Snapshots.pdf',
+      mimeType: 'application/pdf',
+      buffer: coursePdf('Introduction to storage formats.', 'Transaction isolation can use snapshot isolation. Snapshot isolation reads a stable snapshot but can permit write skew.'),
+    },
+  ]);
+  await page.getByRole('button', { name: '导入 2 份讲义' }).click();
+  await expect(page.getByText('待启用 · 2 份讲义可检索')).toBeVisible();
+  await page.getByRole('button', { name: '启用课程' }).click();
+  const entries = page.getByRole('navigation', { name: '自建课程学习入口' });
+  await expect(entries.getByRole('link', { name: /^课程测验/ })).toBeVisible();
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+  await page.screenshot({ path: info.outputPath('personal-course-desktop.png'), fullPage: true, animations: 'disabled' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('heading', { name: '课程资料' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+  await page.screenshot({ path: info.outputPath('personal-course-mobile.png'), fullPage: true, animations: 'disabled' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await entries.getByRole('link', { name: /智能辅导/ }).click();
+  const courseId = Number(new URL(page.url()).searchParams.get('course'));
+  expect(courseId).toBeGreaterThan(0);
+
+  const question = 'Compare read committed dirty reads and snapshot isolation write skew.';
+  await page.locator('.tutor-composer input').fill(question);
+  await page.locator('.tutor-composer button[type=submit]').click();
+  const evidence = page.locator('.tutor-evidence');
+  await expect(evidence.getByText('Transactions.pdf', { exact: false }).first()).toBeVisible();
+  await expect(evidence.getByText('Snapshots.pdf', { exact: false }).first()).toBeVisible();
+  await evidence.getByRole('button', { name: '查看 PDF 第 2 页' }).first().click();
+  await expect(page.getByTitle('课程 PDF 原文')).toHaveAttribute('src', /^blob:.*#page=2$/);
+  await page.getByRole('button', { name: '关闭原文' }).click();
+  await page.getByRole('button', { name: '按本题生成学习资源' }).click();
+  await expect(page.getByLabel('学习目标（选填）')).toHaveValue(question);
+  await expect(page.getByLabel('选择资源课程')).toHaveValue(String(courseId));
+  for (const type of ['思维导图', '题库', '代码实验', '流程图', '拓展阅读']) {
+    await page.getByRole('button', { name: type, exact: true }).click();
+  }
+  const resourceRequest = page.waitForResponse(response => response.url().endsWith('/api/agent/resource-task')
+    && response.request().method() === 'POST');
+  await page.getByRole('button', { name: '生成个性化资源包', exact: true }).click();
+  const resourceResponse = await resourceRequest;
+  expect(resourceResponse.request().postDataJSON()).toMatchObject({ course_id: courseId, goal: question });
+  const resources = await successfulClassTask(request, await responseData(resourceResponse), student.headers);
+  expect(resources.resources).toHaveLength(1);
+  expect(resources.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ page: 2 })]));
+  await expect(page.locator('.generated-resource-card')).toHaveCount(1);
+
+  const post = async (suffix: string, data: object) => {
+    const task = await responseData(await request.post(`${backend}${suffix}`, { headers: student.headers, data }));
+    return successfulClassTask(request, task, student.headers);
+  };
+  const path = await post('/api/path/generate', { course_ids: [courseId], target: 'Transaction isolation', days: 3, daily_minutes: 20 });
+  expect(path.path_id).toBeTruthy();
+  const quiz = await post('/api/quiz/generate', { course_id: courseId, question_count: 1 });
+  const score = await post('/api/quiz/submit', { quiz_id: quiz.quiz_id, answers: [{ question_id: quiz.questions[0].question_id, answer: 'A' }] });
+  expect(score.score).toEqual(expect.any(Number));
+  const evaluation = await responseData(await request.get(`${backend}/api/evaluation/report?course_id=${courseId}`, { headers: student.headers }));
+  expect(evaluation).toMatchObject({ quiz_id: quiz.quiz_id, overall_score: score.score });
+  const listing = await responseData(await request.get(`${backend}/api/courses`, { headers: other.headers }));
+  expect(listing.some((course: { id: number }) => course.id === courseId)).toBe(false);
+  expect((await request.post(`${backend}/api/kb/search`, {
+    headers: other.headers, data: { course_id: courseId, query: question },
+  })).status()).toBe(404);
 });

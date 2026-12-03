@@ -99,10 +99,10 @@ public class LearningPathService {
     }
 
     private Predicate<LearningPathRepository.PathVersion> pathScope(Integer courseId) {
-        boolean classSelected = courseId != null && courseAccess.isClassCourse(courseId);
+        boolean pdfSelected = courseId != null && courseAccess.isPdfCourse(courseId);
         return version -> {
             List<Integer> ids = integerList(version.path().get("course_ids"));
-            if (!classSelected && ids.stream().anyMatch(courseAccess::isClassCourse)) {
+            if (!pdfSelected && ids.stream().anyMatch(courseAccess::isPdfCourse)) {
                 return false;
             }
             return (courseId == null || ids.contains(courseId)) && ids.stream().allMatch(courseAccess::isReadable);
@@ -226,15 +226,15 @@ public class LearningPathService {
             String evaluationTaskId) {
         String studentId = AuthContext.currentStudentId();
         courseAccess.requireReadable(courseId);
-        boolean classCourse = courseAccess.isClassCourse(courseId);
-        LearningPathRepository.PathVersion previous = currentPathVersion(studentId, classCourse ? courseId : null)
-                .filter(version -> !classCourse || List.of(courseId).equals(integerList(version.path().get("course_ids"))))
+        boolean pdfCourse = courseAccess.isPdfCourse(courseId);
+        LearningPathRepository.PathVersion previous = currentPathVersion(studentId, pdfCourse ? courseId : null)
+                .filter(version -> !pdfCourse || List.of(courseId).equals(integerList(version.path().get("course_ids"))))
                 .orElse(null);
         Map<String, Object> previousPath = previous == null
                 ? Map.of()
                 : new LinkedHashMap<>(previous.path());
         List<Integer> courseIds = integerList(previousPath.get("course_ids"));
-        if (classCourse || courseIds.isEmpty()) {
+        if (pdfCourse || courseIds.isEmpty()) {
             courseIds = List.of(courseId);
         }
         int dailyMinutes = Math.max(10, Math.min(intValue(previousPath.get("daily_minutes"), 40), 180));
@@ -553,9 +553,9 @@ public class LearningPathService {
     }
 
     private Map<String, Object> evaluateBehavior(LearningPathRepository.PathVersion version, List<Integer> completedDays) {
-        List<Integer> classCourses = integerList(version.path().get("course_ids")).stream()
-                .filter(courseAccess::isClassCourse).toList();
-        return pathAdjustmentService.evaluate(version, completedDays, classCourses);
+        List<Integer> pdfCourses = integerList(version.path().get("course_ids")).stream()
+                .filter(courseAccess::isPdfCourse).toList();
+        return pathAdjustmentService.evaluate(version, completedDays, pdfCourses);
     }
 
     private Map<String, Object> emptyPath(String studentId) {

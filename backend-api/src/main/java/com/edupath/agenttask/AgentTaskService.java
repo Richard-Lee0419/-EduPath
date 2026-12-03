@@ -103,9 +103,9 @@ public class AgentTaskService {
     public TaskCreatedResponse createCourseWorkflowTask(
             String domain, List<AgentStepPlan> plans, String operationType, Object requestPayload,
             List<Long> courseIds, WorkflowExecutor executor) {
-        List<Long> scope = checkedClassCourses(courseIds);
+        List<Long> scope = checkedPdfCourses(courseIds, operationType);
         return createTaskWithId(null, domain, plans, operationType, requestPayload, scope,
-                state -> runObservableWorkflow(state, plans, courseScoped(scope, executor))).asRegularResponse();
+                state -> runObservableWorkflow(state, plans, courseScoped(scope, operationType, executor))).asRegularResponse();
     }
 
     public synchronized IdempotentTaskCreatedResponse createIdempotentCourseWorkflowTask(
@@ -114,7 +114,7 @@ public class AgentTaskService {
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             throw new IllegalArgumentException("idempotencyKey must not be blank");
         }
-        List<Long> scope = checkedClassCourses(courseIds);
+        List<Long> scope = checkedPdfCourses(courseIds, operationType);
         String deterministicSuffix = UUID.nameUUIDFromBytes(idempotencyKey.getBytes(StandardCharsets.UTF_8))
                 .toString()
                 .replace("-", "");
@@ -129,28 +129,33 @@ public class AgentTaskService {
                 operationType,
                 requestPayload,
                 scope,
-                state -> runObservableWorkflow(state, plans, courseScoped(scope, executor)));
+                state -> runObservableWorkflow(state, plans, courseScoped(scope, operationType, executor)));
     }
 
-    private List<Long> checkedClassCourses(List<Long> courseIds) {
+    private List<Long> checkedPdfCourses(List<Long> courseIds, String operationType) {
         if (courseIds.isEmpty()) {
             return List.of();
         }
-        List<Long> scope = courseIds.stream().distinct().filter(courseAccess::isClassCourse).toList();
-        scope.forEach(courseAccess::requireReadable);
+        List<Long> scope = courseIds.stream().distinct().filter(courseAccess::isPdfCourse).toList();
+        scope.forEach(id -> requireWorkflowCourse(id, operationType));
         return scope;
     }
 
-    private WorkflowExecutor courseScoped(List<Long> scope, WorkflowExecutor executor) {
+    private WorkflowExecutor courseScoped(List<Long> scope, String operationType, WorkflowExecutor executor) {
         if (scope.isEmpty()) {
             return executor;
         }
         return progress -> {
-            scope.forEach(courseAccess::requireReadable);
+            scope.forEach(id -> requireWorkflowCourse(id, operationType));
             Object result = executor.execute(progress);
-            scope.forEach(courseAccess::requireReadable);
+            scope.forEach(id -> requireWorkflowCourse(id, operationType));
             return result;
         };
+    }
+
+    private void requireWorkflowCourse(long id, String operation) {
+        if ("kb_reindex".equals(operation)) courseAccess.requireReadable(id);
+        else courseAccess.requireLearningCourse(id);
     }
 
     private TaskCreatedResponse createTask(

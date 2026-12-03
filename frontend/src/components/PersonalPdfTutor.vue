@@ -6,7 +6,7 @@ import {
 } from '@/api/personalPdf';
 import { loadReviewSample, reviewSampleName, reviewSampleQuestion } from '@/api/reviewSample';
 
-defineProps<{ reviewDemo?: boolean }>();
+defineProps<{ reviewDemo?: boolean; embedded?: boolean }>();
 
 const documents = ref<PersonalPdf[]>([]);
 const selectedId = ref('');
@@ -121,8 +121,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="personal-pdf interactive-card" aria-labelledby="personal-pdf-title">
-    <h1 id="personal-pdf-title">个人 PDF 辅导</h1>
+  <section class="personal-pdf interactive-card" :class="{ embedded }" aria-labelledby="personal-pdf-title">
+    <component :is="embedded ? 'h2' : 'h1'" id="personal-pdf-title">个人 PDF 辅导</component>
     <p>上传你的课程讲义，选择一份资料后提问。资料仅对你的账号可见。</p>
     <div v-if="reviewDemo" class="pdf-actions">
       <button type="button" :disabled="Boolean(busy)" @click="openSample">
@@ -179,11 +179,12 @@ onUnmounted(() => {
       </form>
       <iframe v-if="preview" :src="`${preview}#page=${previewPage}`" title="课程 PDF 原文" />
     </dialog>
-  </main>
+  </section>
 </template>
 
 <style scoped>
 .personal-pdf { min-width: 0; align-self: start; padding: clamp(16px, 3vw, 32px); border-radius: 24px; background: white; border: 1px solid rgba(16, 94, 83, .12); }
+.personal-pdf.embedded { margin-top: 10px; background: #f6faf7; border-radius: 15px; }
 h1, h2 { margin-block: 0 10px; }
 h2 { font-size: 1rem; }
 .pdf-form, .pdf-result { display: grid; gap: 10px; margin-top: 22px; }

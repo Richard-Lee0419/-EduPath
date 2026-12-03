@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { getCourses, learningCourses, requestedCourseId } from '../api/course';
+import { coursePath, getCourses, isPdfCourse, learningCourses, requestedCourseId } from '../api/course';
 import { getCurrentProfile } from '../api/profile';
 import { chatWithTutor } from '../api/tutor';
 import RichContentRenderer from '../components/RichContentRenderer.vue';
@@ -11,12 +11,14 @@ import type { Course } from '@/types/api';
 
 const emit = defineEmits<{
   navigate: [page: PageKey];
+  createResource: [courseId: number, goal: string];
 }>();
 defineProps<{ showPersonalPdf: boolean }>();
 
 const question = ref('');
 const answer = ref<TutorAnswer | null>(null);
 const answerCourseId = ref<number | null>(null);
+const answeredQuestion = ref('');
 const personalMode = ref(false);
 const loading = ref(false);
 const mode = ref<'summary' | 'diagram' | 'code' | 'exam'>('diagram');
@@ -74,10 +76,10 @@ const inferCourseId = (text: string) => {
   ];
 
   if (computerOrganizationKeywords.some((keyword) => normalized.includes(keyword))) {
-    return courses.value.find((course) => course.visibility !== 'class' && /组成|organization/i.test(course.name))?.id ?? null;
+    return courses.value.find((course) => !isPdfCourse(course) && /组成|organization/i.test(course.name))?.id ?? null;
   }
   if (algorithmKeywords.some((keyword) => normalized.includes(keyword))) {
-    return courses.value.find((course) => course.visibility !== 'class' && /数据结构|算法|algorithm/i.test(course.name))?.id ?? null;
+    return courses.value.find((course) => !isPdfCourse(course) && /数据结构|算法|algorithm/i.test(course.name))?.id ?? null;
   }
   return null;
 };
@@ -114,6 +116,7 @@ const askTutor = async () => {
     taskProgress.value = 100;
     answer.value = result.answer;
     answerCourseId.value = requestCourseId;
+    answeredQuestion.value = text;
   } catch (error) {
     const message = error instanceof Error ? error.message : '智能辅导任务失败';
     errorMessage.value = message.includes('/tutor/chat 不可用')
@@ -129,8 +132,8 @@ const switchMode = (nextMode: typeof mode.value) => {
 };
 
 const startPractice = () => {
-  if (selectedCourse.value?.visibility === 'class') {
-    window.location.assign(`/quiz?course=${selectedCourse.value.id}`);
+  if (selectedCourse.value && isPdfCourse(selectedCourse.value)) {
+    window.location.assign(coursePath('/quiz', selectedCourse.value.id));
     return;
   }
   emit('navigate', 'quiz');
@@ -165,6 +168,9 @@ onMounted(async () => {
       <h2>学习上下文</h2>
       <button v-if="showPersonalPdf" class="context-card pdf-mode-button" type="button" @click="personalMode = !personalMode">
         {{ personalMode ? '返回课程辅导' : '打开个人 PDF 辅导' }}
+      </button>
+      <button v-if="showPersonalPdf" class="context-card pdf-mode-button" type="button" @click="emit('navigate', 'personalPdf')">
+        管理我的自建课程
       </button>
       <article class="context-card interactive-card">
         <span>当前课程</span>
@@ -267,6 +273,10 @@ onMounted(async () => {
               <span>建议下一步</span>
               <strong>{{ nextPractice }}</strong>
             </div>
+            <button
+              v-if="selectedCourse && isPdfCourse(selectedCourse) && answerCourseId === selectedCourse.id"
+              class="course-resource-link" type="button" @click="emit('createResource', selectedCourse.id, answeredQuestion)"
+            >按本题生成学习资源</button>
             <button class="primary-action hover-scale" type="button" @click="startPractice">开始练习</button>
           </div>
         </template>
@@ -274,7 +284,7 @@ onMounted(async () => {
       </section>
 
       <form class="tutor-composer" @submit.prevent="askTutor">
-        <button v-if="showPersonalPdf" type="button" aria-label="添加资料" @click="personalMode = true">+</button>
+        <button v-if="showPersonalPdf" type="button" aria-label="添加资料" @click="emit('navigate', 'personalPdf')">+</button>
         <input v-model="question" :placeholder="questionPlaceholder" />
         <button class="send-button hover-scale" type="submit" :disabled="loading">➤</button>
       </form>
@@ -320,6 +330,7 @@ onMounted(async () => {
 
 .personal-mode { grid-template-columns: 280px minmax(0, 1fr); }
 .pdf-mode-button { color: var(--color-ink); text-align: left; font: inherit; cursor: pointer; }
+.course-resource-link { color: var(--color-primary-deep); background: #eaf6ef; border: 1px solid #bad9cc; border-radius: 10px; padding: 9px 12px; font: inherit; font-weight: 650; cursor: pointer; }
 
 .tutor-context h2,
 .tutor-evidence h2 {

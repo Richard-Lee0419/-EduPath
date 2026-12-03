@@ -171,6 +171,9 @@ public class ClassController {
     }
 
     private void requireLegacyCourseBinding(long courseId) {
+        if (courseAccess.isPersonalCourse(courseId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "课程不存在或当前账号无权访问");
+        }
         if (courseAccess.isClassCourse(courseId)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "请通过教师课程工作台选择班级并发布课程");
         }

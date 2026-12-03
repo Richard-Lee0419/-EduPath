@@ -67,6 +67,7 @@ public class CourseController {
             @PathVariable long courseId,
             @RequestBody CourseCatalogService.CourseUpdateRequest request) {
         roleGuard.requireAdmin();
+        courseAccess.requireReadable(courseId);
         if (courseAccess.isClassCourse(courseId)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "请在教师课程工作台修改或发布班级课程");
         }
@@ -76,7 +77,7 @@ public class CourseController {
     @GetMapping("/{courseId}/team-members")
     @Operation(summary = "查询课程团队成员")
     public ApiResponse<List<UserRepository.CourseRoleRecord>> listTeamMembers(@PathVariable long courseId) {
-        roleGuard.requireCourseManager(courseId);
+        requireTeamCourse(courseId);
         return ApiResponse.success(userRepository.listCourseRoles(courseId));
     }
 
@@ -85,7 +86,7 @@ public class CourseController {
     public ApiResponse<List<UserRepository.CourseRoleRecord>> addTeamMember(
             @PathVariable long courseId,
             @Valid @RequestBody CourseTeamMemberRequest request) {
-        roleGuard.requireCourseManager(courseId);
+        requireTeamCourse(courseId);
         userRepository.findById(request.userId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "用户不存在: " + request.userId()));
         userRepository.grantCourseRole(request.userId(), courseId, request.normalizedRole());
@@ -97,7 +98,7 @@ public class CourseController {
     public ApiResponse<List<UserRepository.CourseRoleRecord>> removeTeamMember(
             @PathVariable long courseId,
             @PathVariable long userId) {
-        roleGuard.requireCourseManager(courseId);
+        requireTeamCourse(courseId);
         userRepository.revokeCourseRole(userId, courseId, "manager");
         return ApiResponse.success(userRepository.listCourseRoles(courseId));
     }
@@ -118,6 +119,13 @@ public class CourseController {
             @RequestBody CourseCatalogService.KnowledgePointUpdateRequest request) {
         roleGuard.requireAdmin();
         return ApiResponse.success(courseCatalogService.updateKnowledgePoint(pointId, request));
+    }
+
+    private void requireTeamCourse(long courseId) {
+        roleGuard.requireCourseManager(courseId);
+        if (courseAccess.isPersonalCourse(courseId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "个人课程仅自己可见，不支持课程团队");
+        }
     }
 
     public record CourseTeamMemberRequest(long userId, String role) {

@@ -279,7 +279,7 @@ public class ResourceService {
 
     public ResourceDownloadUrl downloadUrl(String resourceId) {
         ResourceRepository.ResourceRow row = readableResource(resourceId);
-        if (courseAccess.isClassCourse(row.courseId())) {
+        if (courseAccess.isPdfCourse(row.courseId())) {
             return new ResourceDownloadUrl(row.resourceId(), "/api/resources/" + row.resourceId() + "/content", null);
         }
         SignedUrl signed = objectStorageService.signedDownloadUrl(row.objectKey());

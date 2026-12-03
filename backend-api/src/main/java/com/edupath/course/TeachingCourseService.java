@@ -4,6 +4,7 @@ import com.edupath.auth.AuthContext;
 import com.edupath.auth.RoleGuard;
 import com.edupath.auth.UserRepository;
 import com.edupath.kb.KnowledgeDocumentRepository;
+import jakarta.validation.constraints.NotNull;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -44,12 +45,30 @@ public class TeachingCourseService {
     @Transactional
     public TeachingCourse create(CourseFields request) {
         roles.requireAny("teacher", "admin");
+        return createDraft(request, "class");
+    }
+
+    public List<TeachingCourse> listPersonal() {
+        roles.requireAny("student");
+        return courses.listPersonalCourses(AuthContext.requirePrincipal().userId()).stream()
+                .map(this::toTeachingCourse).toList();
+    }
+
+    @Transactional
+    public TeachingCourse createPersonal(CourseFields request) {
+        roles.requireAny("student");
+        return createDraft(request, "personal");
+    }
+
+    private TeachingCourse createDraft(CourseFields request, String visibility) {
         long userId = AuthContext.requirePrincipal().userId();
         String name = name(request.name(), "课程名称", 100);
         String description = description(request.description());
         List<String> topics = topics(request.topics());
-        long id = courses.createCourse("CLASS-" + UUID.randomUUID(), name, description, userId, "class", "draft");
-        users.grantCourseManager(userId, id);
+        long id = courses.createCourse(visibility.toUpperCase(Locale.ROOT) + "-" + UUID.randomUUID(), name,
+                description, userId, visibility, "draft");
+        if ("class".equals(visibility)) users.grantCourseManager(userId, id);
+        if (Boolean.TRUE.equals(request.courseModelAllowed())) courses.setCourseModelAllowed(id, true);
         for (int i = 0; i < topics.size(); i++) {
             courses.createKnowledgePoint(id, null, topics.get(i), "basic", i);
         }
@@ -58,9 +77,22 @@ public class TeachingCourseService {
 
     @Transactional
     public TeachingCourse update(long id, CourseFields request) {
-        lockManagedCourse(id);
+        roles.requireAny("teacher", "admin");
+        lockManagedCourse(id, "class");
+        return updateDraft(id, request);
+    }
+
+    @Transactional
+    public TeachingCourse updatePersonal(long id, CourseFields request) {
+        roles.requireAny("student");
+        lockManagedCourse(id, "personal");
+        return updateDraft(id, request);
+    }
+
+    private TeachingCourse updateDraft(long id, CourseFields request) {
         String name = request.name() == null ? null : name(request.name(), "课程名称", 100);
         courses.updateCourse(id, name, description(request.description()), null);
+        if (request.courseModelAllowed() != null) courses.setCourseModelAllowed(id, request.courseModelAllowed());
         if (request.topics() != null) {
             List<String> desired = topics(request.topics());
             List<CourseRepository.KnowledgePointRow> current = courses.listKnowledgePoints(id);
@@ -84,7 +116,8 @@ public class TeachingCourseService {
 
     @Transactional
     public TeachingCourse publish(long id, Publication request) {
-        CourseRepository.CourseRow course = lockManagedCourse(id);
+        roles.requireAny("teacher", "admin");
+        CourseRepository.CourseRow course = lockManagedCourse(id, "class");
         List<Long> ids = request.classIds() == null ? classes.courseClassIds(id) : request.classIds();
         if (ids.stream().anyMatch(classId -> classId == null || classId < 1)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "班级编号无效");
@@ -100,9 +133,7 @@ public class TeachingCourseService {
         }
         if (request.published()) {
             if (selected.isEmpty()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请至少选择一个班级");
-            if (!documents.hasIndexedPdf(id)) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "请先上传至少一份成功入库的课程 PDF");
-            }
+            requireIndexedPdf(id);
         }
         classes.replaceCourseClasses(id, selected);
         String status = request.published() ? "active" : "draft".equals(course.status()) ? "draft" : "archived";
@@ -110,10 +141,26 @@ public class TeachingCourseService {
         return read(id);
     }
 
-    private CourseRepository.CourseRow lockManagedCourse(long id) {
+    @Transactional
+    public TeachingCourse activatePersonal(long id, Activation request) {
+        roles.requireAny("student");
+        CourseRepository.CourseRow course = lockManagedCourse(id, "personal");
+        if (request.active()) requireIndexedPdf(id);
+        String status = request.active() ? "active" : "draft".equals(course.status()) ? "draft" : "archived";
+        courses.updateCourse(id, null, null, status);
+        return read(id);
+    }
+
+    private void requireIndexedPdf(long id) {
+        if (!documents.hasIndexedPdf(id)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "请先上传至少一份成功入库的课程 PDF");
+        }
+    }
+
+    private CourseRepository.CourseRow lockManagedCourse(long id, String visibility) {
         roles.requireCourseManager(id);
-        return courses.lockClassCourse(id)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "班级课程不存在"));
+        return courses.lockPdfCourse(id).filter(course -> visibility.equals(course.visibility()))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "课程不存在或当前入口无法管理该课程"));
     }
 
     private TeachingCourse read(long id) {
@@ -122,7 +169,8 @@ public class TeachingCourseService {
 
     private TeachingCourse toTeachingCourse(CourseRepository.CourseRow course) {
         return new TeachingCourse(course.id(), course.code(), course.name(), course.description(), course.status(),
-                classes.courseClassIds(course.id()), courses.listKnowledgePoints(course.id()).stream()
+                "class".equals(course.visibility()) ? classes.courseClassIds(course.id()) : List.of(),
+                access.courseModelAllowed(course.id()), courses.listKnowledgePoints(course.id()).stream()
                         .map(point -> new Topic(point.id(), point.name())).toList());
     }
 
@@ -159,12 +207,14 @@ public class TeachingCourseService {
         return text;
     }
 
-    public record CourseFields(String name, String description, List<String> topics) {}
+    public record CourseFields(String name, String description, List<String> topics, Boolean courseModelAllowed) {}
 
     public record Publication(List<Long> classIds, boolean published) {}
 
+    public record Activation(@NotNull Boolean active) {}
+
     public record TeachingCourse(long id, String code, String name, String description, String status,
-                                 List<Long> classIds, List<Topic> topics) {}
+                                 List<Long> classIds, boolean courseModelAllowed, List<Topic> topics) {}
 
     public record Topic(long id, String name) {}
 }

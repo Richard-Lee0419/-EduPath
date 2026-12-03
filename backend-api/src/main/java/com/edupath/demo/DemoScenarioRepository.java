@@ -46,7 +46,11 @@ public class DemoScenarioRepository {
 
     public DemoDataSummary currentSummary() {
         Long classId = jdbcTemplate.query(
-                        "SELECT id FROM classes WHERE name = ? AND status = 'active' ORDER BY id LIMIT 1",
+                        """
+                        SELECT id FROM classes c WHERE name = ? AND status = 'active'
+                            AND NOT EXISTS (SELECT 1 FROM review_links r WHERE r.class_id = c.id)
+                        ORDER BY id LIMIT 1
+                        """,
                         (rs, rowNum) -> rs.getLong("id"),
                         DEMO_CLASS)
                 .stream()
@@ -99,7 +103,11 @@ public class DemoScenarioRepository {
 
     private long ensureClass(long demoUserId, long teacherUserId) {
         Long classId = jdbcTemplate.query(
-                        "SELECT id FROM classes WHERE name = ? ORDER BY id LIMIT 1",
+                        """
+                        SELECT id FROM classes c WHERE name = ?
+                            AND NOT EXISTS (SELECT 1 FROM review_links r WHERE r.class_id = c.id)
+                        ORDER BY id LIMIT 1
+                        """,
                         (rs, rowNum) -> rs.getLong("id"),
                         DEMO_CLASS)
                 .stream()

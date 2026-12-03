@@ -77,8 +77,9 @@ public class ClassRepository {
                 .query(
                         """
                         SELECT id, name, description, owner_user_id, status, created_at, updated_at
-                        FROM classes
+                        FROM classes c
                         WHERE name = ? AND status <> 'deleted'
+                            AND NOT EXISTS (SELECT 1 FROM review_links r WHERE r.class_id = c.id)
                         ORDER BY id ASC
                         """,
                         this::mapClass,

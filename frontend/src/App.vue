@@ -4,6 +4,7 @@ import type { Component } from 'vue';
 import { getStoredUser, logout } from './api/auth';
 import { captureReviewLink, reviewCodeForEntry } from './api/session';
 import { appPath, localPath } from './appPath';
+import { coursePath } from './api/course';
 import AppShell from './components/AppShell.vue';
 import AsyncPageLoading from './components/AsyncPageLoading.vue';
 import Dashboard from './pages/Dashboard.vue';
@@ -28,7 +29,7 @@ const Quiz = lazyPage(() => import('./pages/Quiz.vue'));
 const ResourceGenerate = lazyPage(() => import('./pages/ResourceGenerate.vue'));
 const ResourceCenter = lazyPage(() => import('./pages/ResourceCenter.vue'));
 const Tutor = lazyPage(() => import('./pages/Tutor.vue'));
-const PersonalPdfTutor = lazyPage(() => import('./components/PersonalPdfTutor.vue'));
+const PersonalCourses = lazyPage(() => import('./pages/PersonalCourses.vue'));
 const TeacherInsights = lazyPage(() => import('./pages/TeacherInsights.vue'));
 const TaskCenter = lazyPage(() => import('./pages/TaskCenter.vue'));
 const UserCenter = lazyPage(() => import('./pages/UserCenter.vue'));
@@ -39,6 +40,7 @@ const hasReviewLink = ref(Boolean(reviewCodeForEntry()));
 const teacherRegistration = ref(false);
 const lastUserCenterSource = ref<PageKey>('dashboard');
 const initialProfileIntent = ref<{ text: string; nonce: number } | null>(null);
+const initialResourceIntent = ref<{ courseId: number; goal: string } | null>(null);
 
 const pageRoutes: Record<PageKey, string> = {
   welcome: '/',
@@ -106,9 +108,10 @@ const replaceRoute = (page: PageKey) => {
   }
 };
 
-const pushRoute = (page: PageKey) => {
-  const target = routeFromPage(page);
-  if (window.location.pathname !== target) {
+const pushRoute = (page: PageKey, courseId?: number) => {
+  const target = courseId ? coursePath(pageRoutes[page], courseId) : routeFromPage(page);
+  const current = window.location.pathname + (courseId ? window.location.search : '');
+  if (current !== target) {
     window.history.pushState({ page }, '', target);
   }
 };
@@ -127,12 +130,12 @@ const resolveInitialPage = (): PageKey => {
 const currentPage = ref<PageKey>(resolveInitialPage());
 replaceRoute(currentPage.value);
 
-const setCurrentPage = (page: PageKey, options: { replace?: boolean } = {}) => {
+const setCurrentPage = (page: PageKey, options: { replace?: boolean; courseId?: number } = {}) => {
   currentPage.value = page;
   if (options.replace) {
     replaceRoute(page);
   } else {
-    pushRoute(page);
+    pushRoute(page, options.courseId);
   }
   scrollToPageTop();
 };
@@ -178,6 +181,11 @@ const handleProfileIntent = (question: string) => {
 const clearProfileIntent = () => {
   initialProfileIntent.value = null;
 };
+
+function openResourcesFromTutor(courseId: number, goal: string) {
+  initialResourceIntent.value = { courseId, goal };
+  setCurrentPage('resources', { courseId });
+}
 
 const openTeacherRegistration = () => {
   navigate('register');
@@ -287,12 +295,22 @@ onBeforeUnmount(() => {
       @initial-intent-consumed="clearProfileIntent"
       @navigate="navigate"
     />
-    <ResourceGenerate v-else-if="currentPage === 'resources'" @navigate="navigate" />
+    <ResourceGenerate
+      v-else-if="currentPage === 'resources'"
+      :initial-intent="initialResourceIntent"
+      @initial-intent-consumed="initialResourceIntent = null"
+      @navigate="navigate"
+    />
     <ResourceCenter v-else-if="currentPage === 'resourceCenter'" />
     <LearningPath v-else-if="currentPage === 'learningPath'" @navigate="navigate" />
     <KnowledgeBase v-else-if="currentPage === 'knowledgeBase'" :user="user" />
-    <Tutor v-else-if="currentPage === 'tutor'" :show-personal-pdf="user?.role === 'student'" @navigate="navigate" />
-    <PersonalPdfTutor v-else-if="currentPage === 'personalPdf'" :review-demo="user?.review === true" class="personal-pdf-page" />
+    <Tutor
+      v-else-if="currentPage === 'tutor'"
+      :show-personal-pdf="user?.role === 'student'"
+      @navigate="navigate"
+      @create-resource="openResourcesFromTutor"
+    />
+    <PersonalCourses v-else-if="currentPage === 'personalPdf'" :review-demo="user?.review === true" />
     <Quiz v-else-if="currentPage === 'quiz'" />
     <Evaluation v-else-if="currentPage === 'evaluation'" @navigate="navigate" />
     <TeacherInsights v-else-if="currentPage === 'teacherInsights'" :review-demo="user?.review === true" />

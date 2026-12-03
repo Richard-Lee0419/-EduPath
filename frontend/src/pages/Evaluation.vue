@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { getCourses, learningCourses, requestedCourseId } from '../api/course';
+import { coursePath, getCourses, learningCourses, requestedCourseId } from '../api/course';
 import { getEvaluationReport } from '../api/evaluation';
 import SplitText from '../components/SplitText.vue';
 import type { EvaluationReport, PageKey } from '../types';
@@ -162,7 +162,7 @@ onMounted(async () => {
             <h2>{{ primaryFocusPoint }}</h2>
             <p>{{ report.recommendation }}</p>
           </div>
-          <a v-if="courseId" class="next-task-button hover-scale" :href="`${hasReport ? '/learning-path' : '/quiz'}?course=${courseId}`">
+          <a v-if="courseId" class="next-task-button hover-scale" :href="coursePath(hasReport ? '/learning-path' : '/quiz', courseId)">
             {{ hasReport ? '更新学习路径并继续' : '去完成一次练习' }}
           </a>
           <button v-else class="next-task-button hover-scale" type="button" @click="$emit('navigate', hasReport ? 'learningPath' : 'quiz')">

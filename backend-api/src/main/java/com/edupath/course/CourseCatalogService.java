@@ -25,8 +25,7 @@ public class CourseCatalogService {
     }
 
     public List<CourseDto> listCourses() {
-        return courseRepository.listCourses().stream()
-                .filter(course -> !"class".equals(course.visibility()) || courseAccess.isReadable(course.id()))
+        return courseRepository.listReadableCourses(AuthContext.current()).stream()
                 .map(this::toCourseDto).toList();
     }
 
@@ -89,7 +88,7 @@ public class CourseCatalogService {
             }
         }
         List<String> defaults = index.values().stream()
-                .skip(courseAccess.isClassCourse(courseId) ? 0 : 1).limit(2).toList();
+                .skip(courseAccess.isPdfCourse(courseId) ? 0 : 1).limit(2).toList();
         return defaults.isEmpty() ? List.of("核心知识点") : defaults;
     }
 
@@ -132,6 +131,7 @@ public class CourseCatalogService {
 
     @Transactional
     public KnowledgePointDto createKnowledgePoint(long courseId, KnowledgePointCreateRequest request) {
+        courseAccess.requireReadable(courseId);
         courseRepository.findCourse(courseId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "课程不存在: " + courseId));
         long id = courseRepository.createKnowledgePoint(
@@ -149,12 +149,14 @@ public class CourseCatalogService {
 
     @Transactional
     public KnowledgePointDto updateKnowledgePoint(long pointId, KnowledgePointUpdateRequest request) {
+        long courseId = courseRepository.findKnowledgePointCourse(pointId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "知识点不存在: " + pointId));
+        courseAccess.requireReadable(courseId);
         int updated = courseRepository.updateKnowledgePoint(pointId, request.name(), request.difficulty(), request.status());
         if (updated == 0) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "知识点不存在: " + pointId);
         }
-        return courseRepository.listCourses().stream()
-                .flatMap(course -> courseRepository.listKnowledgePoints(course.id()).stream())
+        return courseRepository.listKnowledgePoints(courseId).stream()
                 .filter(row -> row.id() == pointId)
                 .findFirst()
                 .map(row -> new KnowledgePointDto((int) row.id(), row.name(), row.difficulty(), List.of()))

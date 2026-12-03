@@ -920,7 +920,7 @@ label span,
   top: 0;
   z-index: 40;
   display: grid;
-  grid-template-columns: minmax(210px, 0.72fr) minmax(0, 1.7fr) auto;
+  grid-template-columns: max-content minmax(0, 1fr) auto;
   gap: clamp(12px, 2vw, 28px);
   align-items: center;
   min-height: 72px;
@@ -964,10 +964,12 @@ label span,
 
 .app-top-nav__links {
   display: flex;
-  justify-content: center;
-  gap: clamp(8px, 1.6vw, 26px);
+  justify-content: safe center;
+  gap: clamp(8px, 1.1vw, 18px);
   min-width: 0;
   max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 
 .app-top-nav__item {

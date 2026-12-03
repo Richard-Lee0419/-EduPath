@@ -190,7 +190,7 @@ SSE 连接也支持 `access_token` 查询参数，用于浏览器 `EventSource` 
 
 ### GET / POST `/api/auth/review/one-click`
 
-演示站的 `GET /api/auth/review/one-click` 返回 `{ "enabled": true }` 时，登录页显示免注册的师生体验入口。首次点击调用同路径的 POST，传入 `{ "role": "teacher" }` 或 `{ "role": "student" }`，返回 `code`、`expires_at` 和上面的登录结构 `session`。会话有效期为 4 小时，预置独立班级、两名已入班的示例学生、一名候补学生、示例课程草稿和学习记录。同一浏览器标签页切换身份时，使用同一个 `code` 调用 `POST /api/auth/review`，保留已发布的班级课程。示例课程遵循常规发布规则，需先通过 PDF 索引。功能关闭时 POST 返回 404，每日的新建名额用完时返回 429。
+演示站的 `GET /api/auth/review/one-click` 返回 `{ "enabled": true }` 时，登录页显示免注册的师生体验入口。首次点击调用同路径的 POST，传入 `{ "role": "teacher" }` 或 `{ "role": "student" }`，返回 `code`、`expires_at` 和上面的登录结构 `session`。会话有效期为 4 小时，预置独立的「测试2班」、20 名已入班的示例学生、一名候补学生、示例课程草稿和学习记录。同一浏览器标签页切换身份时，使用同一个 `code` 调用 `POST /api/auth/review`，保留已发布的班级课程。示例课程遵循常规发布规则，需先通过 PDF 索引。功能关闭时 POST 返回 404，每日的新建名额用完时返回 429。
 
 ### GET `/api/classes/review-students`
 
@@ -234,7 +234,7 @@ SSE 连接也支持 `access_token` 查询参数，用于浏览器 `EventSource` 
 ]
 ```
 
-课程记录包含 `visibility`（`public` 或 `class`）和 `status`。公开课程保留原访问方式。班级课程只出现在教师本人管理的课程列表、管理员列表和选课班级内学生的目录中。学生只看到已发布、班级和成员关系均有效的课程。
+课程记录包含 `visibility`（`public`、`class` 或 `personal`）和 `status`。公开课程保留原访问方式。班级课程只出现在教师本人管理的课程列表、管理员列表和选课班级内学生的目录中。学生只看到已发布、班级和成员关系均有效的班级课程。个人课程已启用后，仅在所有者的学习目录中出现。
 
 ### 教师班级课程 `/api/teaching-courses`
 
@@ -248,6 +248,19 @@ SSE 连接也支持 `access_token` 查询参数，用于浏览器 `EventSource` 
 | PUT `/api/teaching-courses/{id}/publication` | `{class_ids: number[], published: boolean}`；发布时至少选择一个有效班级且有一份索引成功的 PDF；撤下和重新发布复用课程 ID |
 
 创建、修改和发布返回 `id`、`code`、`name`、`description`、`status`、`class_ids`、`topics`（每项含 `id` 和 `name`）。状态为 `draft`、`active` 或 `archived`。班级和学生从现有班级成员关系读取，多个班级可绑定同一门课，无需逐个分配课程。教师可以用 `POST /api/classes` 建立班级，用 `POST /api/classes/{classId}/members` 的 `{username, role: "student"}` 添加已注册学生，原 `user_id` 入参继续可用。
+
+### 学生自建课程 `/api/personal-courses`
+
+学生可为自己建立课程，并将多份能够提取正文的 PDF 索引到同一个 `course_id` 下。启用后，课程与其他课程共用知识库、辅导、资源生成、路径、测验及评估接口。资料、课程学习记录及相关任务按所有者隔离。教师、管理员及其他学生无法通过普通课程接口读取个人课程内容。同一课程中的多份 PDF 可一起提供检索证据，每条来源保留文档 ID 和物理页码。
+
+| 方法及路径 | 请求或作用 |
+| --- | --- |
+| GET `/api/personal-courses` | 列出自己的课程，包含草稿、已启用和归档课程 |
+| POST `/api/personal-courses` | `{name, description, topics: string[]}`，创建草稿。知识点规则与班级课程相同 |
+| PATCH `/api/personal-courses/{id}` | 更新课程名称、简介或知识点，保留仍使用的知识点 ID |
+| PUT `/api/personal-courses/{id}/activation` | `{active: boolean}`。至少有一份已索引 PDF 才可启用。归档会移出学习目录，资料和已有学习记录继续由本人管理 |
+
+返回结构与班级课程一致，其中 `class_ids` 为空数组。上传、查看原文、重建索引和删除资料使用已有 `/api/kb` 接口。课程启用期间至少保留一份可索引资料，移除最后一份已索引 PDF 前先归档课程。上传课程按课程范围检索。授权使用网站模型的规则见知识库接口一节。课程辅导未找到匹配段落时返回证据不足的提示。原单份 PDF 快速辅导见 `/api/tutor/personal-pdfs`。
 
 ### GET `/api/courses/{courseId}/knowledge-points`
 
@@ -389,7 +402,9 @@ SSE 连接也支持 `access_token` 查询参数，用于浏览器 `EventSource` 
 
 班级课程接受最多 8 MiB、100 个物理页、50 万提取字符的未加密文本 PDF；可选上传参数 `knowledgePointId` 绑定本课程知识点。解析未通过时状态为 `failed`，可以检查原因、移除文件或重建索引。`GET /api/kb/documents` 在班级范围内向学生返回已通过解析和索引的文档，教师可看失败状态和原因。班级文档记录与上传响应省略对象存储链接及对象键。
 
-`GET /api/kb/documents/{documentId}/content` 在每次请求检查登录态、课程及文档权限后返回 `application/pdf` 原文，并设置 `Cache-Control: no-store`。知识库和辅导的 PDF 证据可包含 `document_id` 和 `page`，前端在获取原文后按从 1 开始的物理页定位。班级文档只有这个受控入口，旧签名下载 URL 接口对其不适用。班级课程的教学检索限于本课程，教学处理在本地进行，课程 PDF 片段不发送给外部模型。
+`GET /api/kb/documents/{documentId}/content` 在每次请求检查登录态、课程及文档权限后返回 `application/pdf` 原文，并设置 `Cache-Control: no-store`。知识库和辅导的 PDF 证据可包含 `document_id` 和 `page`，前端在获取原文后按从 1 开始的物理页定位。班级文档只有这个受控入口，旧签名下载 URL 接口对其不适用。班级课程的教学检索限于本课程。
+
+班级和个人 PDF 课程的创建及编辑接口接受布尔字段 `course_model_allowed`，管理列表返回当前值。新课程和迁移后的旧课程默认关闭。课程管理员或个人课程所有者可启用，并能随时关闭后续任务的授权。授权打开且网站生成模型已配置时，资源生成和小测由课程教学总控规划，最多向模型提供 10 段去标识的本课原文摘录，每段最多 1000 字。题目和讲义通过结构、证据与独立复核后发布，授权模式下模型不可用或未通过复核时任务返回失败。课程资料检索、单份 PDF 快速辅导与其他学习任务沿用已有处理方式。
 
 ### GET `/api/kb/documents`
 
@@ -436,6 +451,10 @@ SSE 连接也支持 `access_token` 查询参数，用于浏览器 `EventSource` 
 先请求 AI 服务确认该课程、文档的向量撤回，再移除后端 chunk 镜像和软删除文档。AI 服务不可用或撤回失败时返回错误，不标记文档已删除，允许重试。重复撤回返回数量 0 视为成功；软删除不代表物理删除原始存储对象。
 
 权限：该课程的管理教师或 `admin`。
+
+### GET `/api/kb/courses/{courseId}/excerpts`
+
+浏览个人或班级 PDF 课程已经保存的索引片段。最多返回 10 份文档的各一个片段，按文档 ID 倒序排列。返回数组中的 `source` 是文件名，`document_id` 和可用的 `page` 用于查看原文，`score` 固定为 0。接口使用课程已有的访问权限。
 
 ### POST `/api/kb/search`
 

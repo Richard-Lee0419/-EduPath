@@ -24,12 +24,12 @@ public class EvaluationService {
         if (courseId != null) {
             courseAccess.requireReadable(courseId);
         }
-        boolean classCourse = courseId != null && courseAccess.isClassCourse(courseId);
-        List<QuizRepository.MasteryRow> masteryRows = classCourse
+        boolean pdfCourse = courseId != null && courseAccess.isPdfCourse(courseId);
+        List<QuizRepository.MasteryRow> masteryRows = pdfCourse
                 ? quizRepository.classMastery(studentId, courseId) : quizRepository.mastery(studentId);
         List<QuizRepository.AttemptRow> latestAttempts = quizRepository.attempts(studentId, 1, 1, courseId, true);
         if (!latestAttempts.isEmpty()) {
-            return localReport(studentId, masteryRows, latestAttempts.get(0), !classCourse);
+            return localReport(studentId, masteryRows, latestAttempts.get(0), !pdfCourse);
         }
         Map<String, Object> emptyReport = new LinkedHashMap<>();
         emptyReport.put("report_id", "");

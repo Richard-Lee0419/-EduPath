@@ -150,16 +150,30 @@ onMounted(() => void loadClasses());
 <template>
   <main class="teacher-insights page-enter">
     <header class="insights-hero">
-      <div>
-        <span>TEACHING INTELLIGENCE</span>
-        <h1>班级学习洞察</h1>
-        <p v-if="reviewDemo">班级已放入示例学生和学习记录。可以添加新成员、发布讲义，也能查看薄弱点和学生跟进建议。</p>
-        <p v-else>聚合真实学习事件、掌握度、测验和资源完成记录，帮助教师识别共性薄弱点与需要优先跟进的学生。</p>
+      <div class="insights-hero-copy">
+        <h1>教师工作台</h1>
+        <p v-if="reviewDemo">可向演示班级发布课程讲义，并查看示例学生的掌握情况。</p>
+        <p v-else>用课程讲义搭建班级知识库，从学生的练习和学习记录中找到下一次讲评的重点。</p>
+        <nav class="insights-links" aria-label="教师工作台导航">
+          <a href="#teaching-courses">管理课程资料</a>
+          <a href="#class-insights">查看班级学习洞察</a>
+        </nav>
       </div>
+    </header>
+
+    <TeachingCourseManager :review-demo="reviewDemo" :review-students="reviewStudents" @class-updated="loadClasses" />
+
+    <section id="class-insights" class="class-insights" aria-labelledby="class-insights-title">
+      <header class="insights-toolbar">
+        <div>
+          <h2 id="class-insights-title">班级学习洞察</h2>
+          <p>查看班级活跃度、共性薄弱点和需要跟进的学生。</p>
+        </div>
       <div class="insight-filters">
         <label>
           <span>班级</span>
-          <select v-model="selectedClassId" @change="changeClass">
+          <select v-model="selectedClassId" :disabled="!classes.length" @change="changeClass">
+            <option v-if="!classes.length" :value="null">暂无班级</option>
             <option v-for="item in classes" :key="item.id" :value="item.id">{{ item.name }}</option>
           </select>
         </label>
@@ -178,11 +192,9 @@ onMounted(() => void loadClasses());
           </select>
         </label>
       </div>
-    </header>
+      </header>
 
-    <TeachingCourseManager :review-demo="reviewDemo" :review-students="reviewStudents" @class-updated="loadClasses" />
-
-    <p v-if="loading && !insights" class="insight-state">正在聚合班级真实学习证据…</p>
+    <p v-if="loading && !insights" class="insight-state">正在汇总班级学习记录…</p>
     <p v-else-if="errorMessage" class="insight-state is-error">{{ errorMessage }}</p>
     <section v-else-if="!classes.length" class="insight-state">
       当前账号还没有可管理班级，可在「班级与成员」中创建班级并添加学生。
@@ -258,7 +270,7 @@ onMounted(() => void loadClasses());
           <ol>
             <li v-for="item in insights.recommended_interventions" :key="item">{{ item }}</li>
           </ol>
-          <footer>生成于 {{ formatTime(insights.source.generated_at) }} · 仅基于真实持久化数据，不调用模型推测</footer>
+          <footer>生成于 {{ formatTime(insights.source.generated_at) }} · {{ reviewDemo ? '基于示例学生的学习记录' : '基于班级学习记录' }}</footer>
         </article>
       </section>
 
@@ -307,19 +319,36 @@ onMounted(() => void loadClasses());
         </div>
       </section>
     </template>
+    </section>
   </main>
 </template>
 
 <style scoped>
-.teacher-insights { width: min(1240px, calc(100% - 40px)); margin: 0 auto; padding: 42px 0 70px; }
-.insights-hero { display: flex; justify-content: space-between; gap: 32px; border-radius: 26px; padding: 32px; background: linear-gradient(135deg, #e7f7f2, #fff8e8); box-shadow: 0 20px 58px rgba(30, 77, 66, .09); }
-.insights-hero > div:first-child { max-width: 650px; }
-.insights-hero span, .insight-card header span { color: #087766; font-size: 11px; font-weight: 900; letter-spacing: .12em; }
-.insights-hero h1 { margin: 7px 0 10px; color: #173f37; font-size: clamp(30px, 4vw, 46px); }
-.insights-hero p { margin: 0; color: rgba(31,54,49,.68); line-height: 1.7; }
-.insight-filters { display: flex; align-self: flex-end; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
-.insight-filters label { display: grid; gap: 5px; }
-.insight-filters select { min-width: 132px; border: 1px solid rgba(0,121,102,.14); border-radius: 10px; background: rgba(255,255,255,.9); color: #173f37; padding: 10px 12px; }
+.teacher-insights { display: grid; gap: 24px; width: min(1240px, calc(100% - 40px)); margin: 0 auto; padding: 32px 0 70px; }
+.insights-hero {
+  padding: clamp(24px, 5vw, 46px);
+  border: 1px solid #d9e9df;
+  border-radius: 26px;
+  background: radial-gradient(ellipse at right center, rgba(255, 245, 219, .85), transparent 62%), linear-gradient(120deg, #e1f3eb, #f5fbf4);
+  box-shadow: 0 20px 58px rgba(30, 77, 66, .08);
+}
+.insights-hero-copy { max-width: 680px; }
+.insight-card header span { color: #087766; font-size: 11px; font-weight: 900; letter-spacing: .12em; }
+.insights-hero h1 { margin: 0 0 10px; color: #173f37; font-size: clamp(30px, 5vw, 50px); letter-spacing: -.04em; }
+.insights-hero p, .insights-toolbar p { margin: 0; color: #4f6a61; line-height: 1.6; }
+.insights-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+.insights-links a { display: inline-flex; align-items: center; min-height: 40px; padding: 8px 14px; border: 1px solid #c6dfd3; border-radius: 11px; color: #116553; background: #f8fffa; text-decoration: none; font-size: 13px; font-weight: 750; }
+.insights-links a:first-child { color: #fff; background: #086657; border-color: #086657; }
+.insights-links a:hover { border-color: #147765; }
+.insights-links a:first-child:hover { background: #064d42; }
+.insights-links a:focus-visible, .insight-filters select:focus-visible { outline: 2px solid #148d78; outline-offset: 2px; }
+.class-insights { min-width: 0; scroll-margin-top: 88px; }
+.insights-toolbar { display: flex; justify-content: space-between; align-items: end; gap: 16px; margin: 4px 0 0; }
+.insights-toolbar h2 { margin: 0 0 5px; color: #173f37; font-size: clamp(22px, 3vw, 30px); letter-spacing: -.04em; }
+.insights-toolbar p { font-size: 14px; }
+.insight-filters { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+.insight-filters label { display: grid; gap: 5px; color: #173f37; font-size: 13px; font-weight: 700; min-width: 0; }
+.insight-filters select { min-width: 126px; max-width: 220px; border: 1px solid #cadad1; border-radius: 11px; background: #fff; color: #173f37; padding: 9px 11px; min-height: 40px; }
 .insight-kpis { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 14px; margin: 22px 0; }
 .insight-kpis article { display: grid; gap: 5px; border: 1px solid rgba(0,121,102,.1); border-radius: 17px; background: #fff; padding: 20px; box-shadow: 0 12px 34px rgba(30,77,66,.06); }
 .insight-kpis span, .insight-kpis small { color: rgba(31,54,49,.58); font-size: 11px; }
@@ -373,6 +402,6 @@ onMounted(() => void loadClasses());
 .assignment-status { border-radius:99px; padding:5px 8px; text-align:center; font-size:10px; font-weight:800; }.status-published { background:rgba(0,121,102,.1); color:#087766; }.status-draft { background:rgba(216,137,47,.14); color:#9b611c; }.status-archived { background:rgba(31,54,49,.08); color:#61716c; }
 .assignment-count { color:rgba(31,54,49,.6); font-size:11px; }.quiet-button { min-height:31px; font-size:11px; padding:0 12px; background:rgba(8,119,102,.1); color:#087766; }.quiet-button:hover { background:rgba(8,119,102,.17); }
 .progress-drawer { margin-top:12px; border-radius:14px; background:rgba(246,250,248,.92); padding:13px; }.progress-drawer-header { display:flex; justify-content:space-between; align-items:center; color:#244f46; font-size:12px; }.close-progress { border:0; background:transparent; color:#087766; cursor:pointer; font-size:11px; }.progress-row { display:grid; grid-template-columns:1fr 80px 60px; gap:10px; border-top:1px solid rgba(31,54,49,.07); padding:9px 0; color:rgba(31,54,49,.7); font-size:11px; }.progress-row .done { color:#087766; }.progress-row .pending { color:#a85c1f; }
-@media (max-width: 900px) { .insights-hero { flex-direction: column; }.insight-filters { align-self: stretch; justify-content: flex-start; }.insight-kpis { grid-template-columns: repeat(2,1fr); }.insight-grid { grid-template-columns: 1fr; }.student-card { grid-column: auto; }.student-table > article { grid-template-columns: 1fr 90px; }.student-table p { grid-column: 1 / -1; }.student-table .insight-action { grid-column: 2; } }
-@media (max-width: 560px) { .teacher-insights { width: min(100% - 24px,1240px); }.insight-kpis { grid-template-columns: 1fr; }.insights-hero { padding: 24px; }.insight-filters label, .insight-filters select { width: 100%; }.weak-list > div { grid-template-columns: 1fr auto; }.weak-list > div > span, .weak-list > div > .insight-action { grid-column: 1 / -1; width: max-content; }.assignment-create { grid-template-columns:1fr; }.assignment-create button { min-height:40px; }.assignment-row { grid-template-columns:1fr auto; }.assignment-count { grid-column:1; }.assignment-row .quiet-button { grid-column:2; grid-row:2; } }
+@media (max-width: 900px) { .insights-toolbar { flex-direction: column; align-items: stretch; }.insight-filters { justify-content: flex-start; }.insight-kpis { grid-template-columns: repeat(2,minmax(0,1fr)); }.insight-grid { grid-template-columns: minmax(0,1fr); }.student-card { grid-column: auto; }.student-table > article { grid-template-columns: minmax(0,1fr) 90px; }.student-table p { grid-column: 1 / -1; }.student-table .insight-action { grid-column: 2; } }
+@media (max-width: 560px) { .teacher-insights { width: min(100% - 24px,1240px); padding-top: 20px; gap: 16px; }.insight-filters label { flex: 1 1 130px; }.insight-filters select { width: 100%; max-width: none; }.weak-list > div { grid-template-columns: 1fr auto; }.weak-list > div > span, .weak-list > div > .insight-action { grid-column: 1 / -1; width: max-content; }.assignment-create { grid-template-columns:1fr; }.assignment-create button { min-height:40px; }.assignment-row { grid-template-columns:1fr auto; }.assignment-count { grid-column:1; }.assignment-row .quiet-button { grid-column:2; grid-row:2; } }
 </style>

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { appPath } from '@/appPath';
 import { computed, onMounted, ref } from 'vue';
-import { getCourses, getKnowledgePoints, learningCourses, requestedCourseId } from '../api/course';
-import { listKnowledgeDocuments, searchKnowledgeBase, uploadKnowledgeDocument } from '../api/kb';
+import { coursePath, getCourses, getKnowledgePoints, isPdfCourse, learningCourses, requestedCourseId } from '../api/course';
+import { listCourseExcerpts, listKnowledgeDocuments, searchKnowledgeBase, uploadKnowledgeDocument } from '../api/kb';
 import CoursePdfPreview from '../components/CoursePdfPreview.vue';
 import SplitText from '../components/SplitText.vue';
-import type { KnowledgeCorpusSummary } from '../api/kb';
+import type { KnowledgeCorpusSummary, KnowledgeSearchItem } from '../api/kb';
 import type { User } from '../types';
 import type { Course, KnowledgePoint } from '@/types/api';
 
@@ -32,6 +32,7 @@ const evidenceSnippets = ref<
 >([]);
 const documents = ref<Array<{ id?: number; title: string; state: string; indexStatus: string; tone: 'doc' | 'slide' | 'task'; builtIn?: boolean }>>([]);
 const searchQuery = ref('');
+const submittedQuery = ref('');
 const corpusSummary = ref<KnowledgeCorpusSummary | null>(null);
 const courseTopics = ref<KnowledgePoint[]>([]);
 const loading = ref(true);
@@ -68,7 +69,15 @@ const graphNodes = computed(() => {
 });
 const selectedCourse = computed(() => courses.value.find((course) => course.id === selectedCourseId.value));
 const selectedCourseName = computed(() => selectedCourse.value?.name || '');
-const classCourse = computed(() => selectedCourse.value?.visibility === 'class');
+const pdfCourse = computed(() => isPdfCourse(selectedCourse.value));
+const browsingExcerpts = computed(() => pdfCourse.value && !submittedQuery.value);
+const documentStates: Record<string, string> = {
+  indexed: '已索引 · 可检索',
+  indexing: '正在索引',
+  not_indexed: '等待索引',
+  failed: '索引失败',
+};
+const courseBadge = (course: Course) => course.visibility === 'class' ? ' · 班级课程' : course.visibility === 'personal' ? ' · 私人课程' : '';
 const graphBranches = computed(() => [
   {
     title: graphNodes.value[1] || '暂无证据节点',
@@ -107,29 +116,28 @@ const loadKnowledgeBase = async () => {
   loading.value = true;
   errorMessage.value = '';
   try {
+    const browse = browsingExcerpts.value;
     const [docRows, search, topics] = await Promise.allSettled([
       listKnowledgeDocuments({ courseId }),
-      searchKnowledgeBase(
-        courseId,
-        searchQuery.value.trim() || selectedCourseName.value || '课程知识',
-        6,
-      ),
-      classCourse.value ? getKnowledgePoints(courseId) : Promise.resolve([]),
+      browse
+        ? listCourseExcerpts(courseId).then((results) => ({ results, corpus: null }))
+        : searchKnowledgeBase(courseId, submittedQuery.value || selectedCourseName.value || '课程知识', 6),
+      pdfCourse.value ? getKnowledgePoints(courseId) : Promise.resolve([]),
     ]);
     if (version !== loadVersion) return;
     courseTopics.value = topics.status === 'fulfilled' ? topics.value : [];
     documents.value = docRows.status === 'fulfilled' ? docRows.value.map((doc, index) => ({
       id: doc.id,
       title: doc.filename,
-      state: `${doc.parse_status} / ${doc.index_status}`,
+      state: documentStates[doc.index_status] ?? '状态待更新',
       indexStatus: doc.index_status,
       tone: index % 3 === 0 ? 'doc' : index % 3 === 1 ? 'slide' : 'task',
     })) : [];
     corpusSummary.value = search.status === 'fulfilled' ? search.value.corpus : null;
-    evidenceSnippets.value = search.status === 'fulfilled' ? search.value.results.map((item) => ({
+    evidenceSnippets.value = search.status === 'fulfilled' ? search.value.results.map((item: KnowledgeSearchItem) => ({
       source: item.source,
       chapter: item.title,
-      tag: `score ${Math.round(item.score * 100)}%`,
+      tag: browse ? '' : `匹配度 ${Math.round(item.score * 100)}%`,
       quote: item.content,
       knowledgePoint: item.knowledge_point,
       licenseStatus: item.license_status,
@@ -147,10 +155,13 @@ const loadKnowledgeBase = async () => {
 };
 
 const submitSearch = async () => {
+  submittedQuery.value = searchQuery.value.trim();
   await loadKnowledgeBase();
 };
 
 const selectCourse = async (courseId: number) => {
+  searchQuery.value = '';
+  submittedQuery.value = '';
   uploadErrorMessage.value = '';
   documents.value = [];
   evidenceSnippets.value = [];
@@ -220,12 +231,13 @@ onMounted(async () => {
         <SplitText tag="h1" text="课程知识库" />
         <p>AI 回答与资源生成均基于课程知识库。</p>
       </div>
-      <a v-if="canManageKnowledgeBase && classCourse" class="primary-upload hover-scale" :href="appPath('/teacher-insights')">管理班级课程资料</a>
+      <a v-if="selectedCourse?.visibility === 'personal'" class="primary-upload hover-scale" :href="appPath('/personal-pdf')">管理个人课程资料</a>
+      <a v-else-if="canManageKnowledgeBase && pdfCourse" class="primary-upload hover-scale" :href="appPath('/teacher-insights')">管理班级课程资料</a>
       <button v-else-if="canManageKnowledgeBase" class="primary-upload hover-scale" type="button" :disabled="uploading" @click="triggerUpload">
         {{ uploading ? '上传中' : '上传课程资料' }}
       </button>
       <input
-        v-if="canManageKnowledgeBase && !classCourse"
+        v-if="canManageKnowledgeBase && !pdfCourse"
         ref="fileInput"
         class="sr-only"
         type="file"
@@ -244,20 +256,20 @@ onMounted(async () => {
         :aria-pressed="selectedCourseId === course.id"
         @click="selectCourse(course.id)"
       >
-        {{ course.name }}{{ course.visibility === 'class' ? ' · 班级课程' : '' }}
+        {{ course.name }}{{ courseBadge(course) }}
       </button>
     </div>
 
-    <section v-if="classCourse" class="class-course-overview interactive-card">
+    <section v-if="pdfCourse" class="class-course-overview interactive-card">
       <h2>{{ selectedCourseName }}</h2>
       <p v-if="selectedCourse?.description">{{ selectedCourse.description }}</p>
       <p v-if="courseTopics.length">知识点：{{ courseTopics.map((topic) => topic.name).join('、') }}</p>
-      <nav aria-label="班级课程学习入口">
-        <a :href="`/tutor?course=${selectedCourseId}`">智能辅导</a>
-        <a :href="`/resource-generate?course=${selectedCourseId}`">生成学习资源</a>
-        <a :href="`/quiz?course=${selectedCourseId}`">课程测验</a>
-        <a :href="`/learning-path?course=${selectedCourseId}`">学习路径</a>
-        <a :href="`/evaluation?course=${selectedCourseId}`">学习评估</a>
+      <nav :aria-label="selectedCourse?.visibility === 'personal' ? '自建课程学习入口' : '班级课程学习入口'">
+        <a :href="coursePath('/tutor', selectedCourseId)">智能辅导</a>
+        <a :href="coursePath('/resource-generate', selectedCourseId)">生成学习资源</a>
+        <a :href="coursePath('/quiz', selectedCourseId)">课程测验</a>
+        <a :href="coursePath('/learning-path', selectedCourseId)">学习路径</a>
+        <a :href="coursePath('/evaluation', selectedCourseId)">学习评估</a>
       </nav>
     </section>
 
@@ -269,20 +281,21 @@ onMounted(async () => {
           v-model="searchQuery"
           type="search"
           maxlength="500"
-          placeholder="例如：组相联 Cache 如何计算组号？"
+          :placeholder="pdfCourse ? '输入本课程的术语、公式名或问题' : '例如：组相联 Cache 如何计算组号？'"
         />
-        <button type="submit" :disabled="loading || !selectedCourseId">
+        <button type="submit" :disabled="loading || !selectedCourseId || (pdfCourse && !searchQuery.trim() && !submittedQuery)">
           {{ loading ? '检索中' : '检索证据' }}
         </button>
       </div>
-      <p>当前：{{ corpusModeLabel }} · {{ corpusSummary?.external_documents ?? 0 }} 份外部资料 · {{ corpusSummary?.chunks ?? 0 }} 个语义片段</p>
+      <p v-if="pdfCourse">在本课程的已索引讲义中检索，结果可跳转到 PDF 原页。</p>
+      <p v-else>当前：{{ corpusModeLabel }} · {{ corpusSummary?.external_documents ?? 0 }} 份外部资料 · {{ corpusSummary?.chunks ?? 0 }} 个语义片段</p>
     </form>
 
     <section v-if="visibleErrorMessage" class="kb-error interactive-card" role="alert">{{ visibleErrorMessage }}</section>
 
     <section class="kb-layout">
       <main class="kb-main">
-        <article v-if="!classCourse" class="knowledge-graph-card interactive-card">
+        <article v-if="!pdfCourse" class="knowledge-graph-card interactive-card">
           <div class="graph-title">
             <span class="graph-icon"></span>
             <h2>知识图谱</h2>
@@ -311,37 +324,43 @@ onMounted(async () => {
         <article class="evidence-card interactive-card">
           <div class="section-title">
             <span></span>
-            <h2>证据片段</h2>
+            <h2>{{ browsingExcerpts ? '讲义内容预览' : '证据片段' }}</h2>
           </div>
-          <p v-if="loading">正在检索知识库证据...</p>
+          <p v-if="loading">{{ browsingExcerpts ? '正在读取讲义片段…' : '正在检索知识库证据…' }}</p>
+          <p v-else-if="browsingExcerpts && evidenceSnippets.length" class="preview-help">每份讲义展示一个已索引片段。要定位知识点，请在上方输入关键词或问题。</p>
+          <p v-else-if="pdfCourse && submittedQuery" class="preview-help">当前问题「{{ submittedQuery }}」</p>
           <article v-for="item in evidenceSnippets" :key="item.chunkId" class="quote-snippet">
             <div class="quote-tags">
               <span>{{ item.source }}</span>
-              <span>{{ item.chapter }}</span>
-              <span>{{ item.knowledgePoint }}</span>
+              <span v-if="item.chapter !== item.source">{{ item.chapter }}</span>
+              <span v-if="item.knowledgePoint">{{ item.knowledgePoint }}</span>
               <span v-if="item.containsExamples">含例题</span>
-              <em>{{ item.tag }}</em>
+              <em v-if="item.tag">{{ item.tag }}</em>
             </div>
             <p>“{{ item.quote }}”</p>
-            <small class="evidence-meta">{{ item.documentType }} · 授权状态 {{ item.licenseStatus }}</small>
+            <small v-if="!browsingExcerpts && !pdfCourse" class="evidence-meta">{{ item.documentType }} · 授权状态 {{ item.licenseStatus }}</small>
             <button v-if="item.documentId && item.page" type="button" class="source-link" @click="preview?.open(item.documentId, item.page, item.chapter)">查看 PDF 第 {{ item.page }} 页</button>
           </article>
-          <p v-if="!loading && !evidenceSnippets.length">暂无检索证据，请上传课程资料或稍后重试。</p>
+          <p v-if="!loading && !evidenceSnippets.length && !errorMessage">
+            {{ !pdfCourse ? '暂无检索证据。' : !indexedCount ? '课程暂无已索引的 PDF。' :
+              browsingExcerpts ? '讲义索引记录没有可预览的片段，可在课程管理里重建索引。' :
+              '本次提问未匹配到讲义片段。试试讲义中的术语、缩短问题，或清空检索框后浏览讲义。' }}
+          </p>
         </article>
       </main>
 
       <aside class="kb-side">
         <article class="system-card interactive-card">
-          <h2>系统状态</h2>
+          <h2>{{ pdfCourse ? '课程资料状态' : '系统状态' }}</h2>
           <div class="system-metric">
             <span>可检索资料</span>
             <strong>{{ searchableMaterialCount }}</strong>
           </div>
           <div class="system-metric">
-            <span>检索证据</span>
+            <span>{{ browsingExcerpts ? '预览片段' : '检索证据' }}</span>
             <strong>{{ evidenceSnippets.length }}</strong>
           </div>
-          <ul>
+          <ul v-if="!pdfCourse">
             <li>语料模式：{{ corpusModeLabel }}</li>
             <li>外部资料：{{ corpusSummary?.external_documents ?? 0 }} 份，语义片段 {{ corpusSummary?.chunks ?? 0 }} 个</li>
             <li>检索状态：本次返回 {{ evidenceSnippets.length }} 条证据</li>
@@ -352,21 +371,21 @@ onMounted(async () => {
         <article class="document-card interactive-card">
           <div class="document-head">
             <h2>文档列表</h2>
-            <button type="button" aria-label="筛选文档">≡</button>
+            <button v-if="!pdfCourse" type="button" aria-label="筛选文档">≡</button>
           </div>
           <div class="document-list">
-            <article v-for="doc in documentRows" :key="doc.id ?? doc.title" class="document-row" :class="[`doc-${doc.tone}`, { 'is-built-in': doc.builtIn }]">
+            <article v-for="doc in documentRows" :key="doc.id ?? doc.title" class="document-row" :class="[`doc-${doc.tone}`, { 'is-built-in': doc.builtIn, 'has-source-link': pdfCourse }]">
               <span class="doc-icon"></span>
               <div>
                 <strong>{{ doc.title }}</strong>
                 <small>{{ doc.state }}</small>
               </div>
-              <button v-if="classCourse && doc.id && doc.indexStatus === 'indexed'" type="button" class="source-link" @click="preview?.open(doc.id, 1, doc.title)">查看原文</button>
-              <button v-else-if="!classCourse" type="button" aria-label="更多操作">⋮</button>
+              <button v-if="pdfCourse && doc.id && doc.indexStatus === 'indexed'" type="button" class="source-link document-source" @click="preview?.open(doc.id, 1, doc.title)">查看原文</button>
+              <button v-else-if="!pdfCourse" type="button" aria-label="更多操作">⋮</button>
             </article>
           </div>
-          <p v-if="classCourse && !documents.length && !loading">暂无可学习的 PDF。</p>
-          <button v-else-if="!classCourse" class="secondary-wide hover-scale" type="button">查看所有文档</button>
+          <p v-if="pdfCourse && !documents.length && !loading">暂无可学习的 PDF。</p>
+          <button v-else-if="!pdfCourse" class="secondary-wide hover-scale" type="button">查看所有文档</button>
         </article>
       </aside>
     </section>
@@ -409,6 +428,12 @@ onMounted(async () => {
 }
 
 .primary-upload {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  text-align: center;
+  text-decoration: none;
   border: 0;
   border-radius: 999px;
   background: linear-gradient(135deg, #007966, #0b8f7d);
@@ -795,6 +820,12 @@ onMounted(async () => {
   padding: 14px;
 }
 
+.document-row.has-source-link { grid-template-columns: 34px minmax(0, 1fr) max-content; gap: 8px; padding: 12px; }
+.has-source-link .doc-icon { width: 30px; height: 30px; }
+.document-row .document-source { font-size: 13px; font-weight: 700; white-space: nowrap; padding: 5px 2px; }
+.document-row strong, .quote-tags span { overflow-wrap: anywhere; }
+.evidence-card .preview-help { margin: 6px 0 14px; font-size: 13px; overflow-wrap: anywhere; }
+
 .doc-icon {
   border-radius: 10px;
   display: block;
@@ -858,5 +889,10 @@ onMounted(async () => {
   .graph-branch {
     grid-template-columns: 1fr;
   }
+}
+@media (max-width: 580px) {
+  .kb-hero { flex-wrap: wrap; gap: 14px; }
+  .primary-upload { min-height: 42px; padding: 0 16px; font-size: 14px; }
+  .document-card { padding: 16px; }
 }
 </style>

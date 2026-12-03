@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import DOMPurify from 'dompurify';
 import MarkdownIt from 'markdown-it';
+import katex from 'katex';
 import hljs from 'highlight.js/lib/core';
 import bash from 'highlight.js/lib/languages/bash';
 import c from 'highlight.js/lib/languages/c';
@@ -52,6 +53,45 @@ const md: MarkdownIt = new MarkdownIt({
     return `<pre class="hljs"><code${languageClass}>${escapeHtml(code)}</code></pre>`;
   },
 });
+
+md.block.ruler.before('paragraph', 'display_math', (state, line, endLine, silent) => {
+  const text = state.src.slice(state.bMarks[line] + state.tShift[line], state.eMarks[line]).trim();
+  if (!text.startsWith('$$')) return false;
+  let end = line;
+  let formula = text.slice(2);
+  if (formula.endsWith('$$') && formula.length > 2) {
+    formula = formula.slice(0, -2);
+  } else {
+    let closed = false;
+    while (++end < endLine) {
+      const next = state.src.slice(state.bMarks[end] + state.tShift[end], state.eMarks[end]).trim();
+      if (next.endsWith('$$')) {
+        formula += '\n' + next.slice(0, -2);
+        closed = true;
+        break;
+      }
+      formula += '\n' + next;
+    }
+    if (!closed) return false;
+  }
+  if (!formula.trim()) return false;
+  if (silent) return true;
+  const token = state.push('display_math', 'div', 0);
+  token.content = formula.trim();
+  state.line = end + 1;
+  return true;
+}, { alt: ['paragraph'] });
+
+md.renderer.rules.display_math = (tokens, index) => {
+  const formula = tokens[index].content;
+  try {
+    return `<div class="display-math">${katex.renderToString(formula, {
+      displayMode: true, output: 'mathml', trust: false, maxExpand: 100, maxSize: 12,
+    })}</div>\n`;
+  } catch {
+    return `<pre>${escapeHtml(formula)}</pre>\n`;
+  }
+};
 
 const rendered = computed(() => {
   const source = props.content || '';
@@ -253,6 +293,7 @@ watch(rendered, renderMermaid);
 .rich-content :deep(ul), .rich-content :deep(ol) { padding-left: 1.5em; }
 .rich-content :deep(li) { margin: .3em 0; }
 .rich-content :deep(pre) { border-radius: 14px; overflow-x: auto; padding: 18px; }
+.rich-content :deep(.display-math) { overflow-x: auto; padding: 6px 0; }
 .rich-content :deep(table) { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; }
 .rich-content :deep(th), .rich-content :deep(td) { border: 1px solid rgba(31,54,49,.14); padding: 9px 12px; }
 .rich-content :deep(blockquote) { border-left: 4px solid var(--color-primary); background: rgba(0,121,102,.06); margin-left: 0; padding: 10px 18px; }

@@ -32,7 +32,7 @@ public class KnowledgeBaseService {
     private final ObjectStorageService objectStorageService;
     private final KnowledgeDocumentRepository knowledgeDocumentRepository;
     private final long maxUploadBytes;
-    private static final long CLASS_PDF_MAX_BYTES = 8 * 1024 * 1024;
+    private static final long COURSE_PDF_MAX_BYTES = 8 * 1024 * 1024;
 
     private static final Set<String> SUPPORTED_EXTENSIONS = Set.of("txt", "md", "markdown", "pdf", "docx", "pptx");
     private static final Set<String> SUPPORTED_MEDIA_TYPES = Set.of(
@@ -63,19 +63,18 @@ public class KnowledgeBaseService {
     public DocumentUploadResult upload(long courseId, String filename, String contentType, byte[] content,
                                        Long knowledgePointId) {
         byte[] safeContent = content == null ? new byte[0] : content;
-        boolean classCourse = courseAccess.isClassCourse(courseId);
+        boolean pdfCourse = courseAccess.isPdfCourse(courseId);
+        String storageNamespace = "knowledge-base";
         String topic = null;
-        if (classCourse) {
-            courses.lockClassCourse(courseId)
-                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "班级课程不存在"));
-            requireManager(courseId);
-            filename = validateClassPdf(filename, safeContent);
+        if (pdfCourse) {
+            CourseRepository.CourseRow course = lockManagedPdfCourse(courseId);
+            storageNamespace = "personal".equals(course.visibility()) ? "personal-course-pdfs" : "class-course-pdfs";
+            filename = validateCoursePdf(filename, safeContent);
             contentType = "application/pdf";
             topic = topicName(courseId, knowledgePointId);
         }
         validateUpload(filename, contentType, safeContent.length);
-        StoredObject storedObject = objectStorageService.store(classCourse ? "class-course-pdfs" : "knowledge-base",
-                filename, contentType, safeContent);
+        StoredObject storedObject = objectStorageService.store(storageNamespace, filename, contentType, safeContent);
         long documentId = knowledgeDocumentRepository.insert(
                 courseId,
                 filename == null || filename.isBlank() ? "untitled-document" : filename,
@@ -83,14 +82,14 @@ public class KnowledgeBaseService {
                 safeContent.length,
                 "pending",
                 storedObject.objectKey(),
-                classCourse ? null : storedObject.objectUrl(),
+                pdfCourse ? null : storedObject.objectUrl(),
                 storedObject.storageStatus(),
-                classCourse ? knowledgePointId : null);
+                pdfCourse ? knowledgePointId : null);
         long jobId = knowledgeDocumentRepository.beginIndexJob(documentId, null, AuthContext.currentUsername());
         IngestOutcome outcome;
         try {
             outcome = ingestDocument(documentId, courseId, filename, contentType, safeContent, storedObject.objectKey(),
-                    classCourse, knowledgePointId, topic);
+                    pdfCourse, knowledgePointId, topic);
         } catch (ExternalServiceException exception) {
             knowledgeDocumentRepository.updateIndexState(documentId, "failed", "failed", failureMessage(exception));
             knowledgeDocumentRepository.finishIndexAttempt(jobId, null, "failed", failureMessage(exception));
@@ -103,10 +102,10 @@ public class KnowledgeBaseService {
                 outcome.indexStatus(),
                 storedObject.provider(),
                 storedObject.bucket(),
-                classCourse ? null : storedObject.objectKey(),
-                classCourse ? null : storedObject.objectUrl(),
+                pdfCourse ? null : storedObject.objectKey(),
+                pdfCourse ? null : storedObject.objectUrl(),
                 storedObject.storageStatus(),
-                classCourse ? null : signedUrl(storedObject.objectKey()),
+                pdfCourse ? null : signedUrl(storedObject.objectKey()),
                 outcome.safetyStatus(),
                 outcome.reason());
     }
@@ -131,7 +130,7 @@ public class KnowledgeBaseService {
                         .map(this::toSearchResult)
                         .toList()
                 : List.of();
-        if (courseAccess.isClassCourse(courseId)) {
+        if (courseAccess.isPdfCourse(courseId)) {
             var readableDocuments = knowledgeDocumentRepository.list((long) courseId, null).stream()
                     .filter(KnowledgeDocumentRepository.DocumentRow::indexed)
                     .map(KnowledgeDocumentRepository.DocumentRow::documentId).collect(java.util.stream.Collectors.toSet());
@@ -145,6 +144,24 @@ public class KnowledgeBaseService {
                 topK,
                 toCorpusSummary(aiResponse.get("corpus")),
                 results);
+    }
+
+    public List<KnowledgeSearchResult> courseExcerpts(int courseId) {
+        courseAccess.requireReadable(courseId);
+        if (!courseAccess.isPdfCourse(courseId)) {
+            return List.of();
+        }
+        return knowledgeDocumentRepository.courseExcerpts(courseId).stream()
+                .map(item -> new KnowledgeSearchResult(item.chunkId(), courseId, 0, "", List.of(),
+                        item.title(), item.content(), 0, item.filename(), "", "", "", "", "lecture",
+                        false, List.of(), item.documentId(), pageFromUploadedChunk(item)))
+                .toList();
+    }
+
+    private Integer pageFromUploadedChunk(KnowledgeDocumentRepository.CourseExcerpt item) {
+        var match = java.util.regex.Pattern.compile("kb_" + item.documentId() + "_p([1-9][0-9]{0,2})_[0-9]+")
+                .matcher(item.chunkId());
+        return match.matches() ? Integer.parseInt(match.group(1)) : null;
     }
 
     private KnowledgeSearchResult toSearchResult(Map<?, ?> rawMap) {
@@ -169,8 +186,8 @@ public class KnowledgeBaseService {
                 rawMap.get("page") instanceof Number page ? page.intValue() : null);
     }
 
-    private static String validateClassPdf(String filename, byte[] content) {
-        if (content.length > CLASS_PDF_MAX_BYTES) {
+    private static String validateCoursePdf(String filename, byte[] content) {
+        if (content.length > COURSE_PDF_MAX_BYTES) {
             throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "课程 PDF 不能超过 8 MiB");
         }
         String name = filename == null ? "" : filename.replace('\\', '/');
@@ -290,7 +307,7 @@ public class KnowledgeBaseService {
 
     private KnowledgeDocumentRepository.DocumentRow visibleDocument(KnowledgeDocumentRepository.DocumentRow document) {
         long courseId = document.courseId();
-        if (!courseAccess.isClassCourse(courseId)) return document;
+        if (!courseAccess.isPdfCourse(courseId)) return document;
         if (courseAccess.canManage(courseId)) return document.protectedMetadata(true);
         return document.indexed() && courseAccess.isReadable(courseId) ? document.protectedMetadata(false) : null;
     }
@@ -327,12 +344,14 @@ public class KnowledgeBaseService {
 
     @Transactional(noRollbackFor = ExternalServiceException.class)
     public DocumentUploadResult reindexDocument(long documentId) {
+        long courseId = documentCourseId(documentId);
+        boolean pdfCourse = courseAccess.isPdfCourse(courseId);
+        CourseRepository.CourseRow course = pdfCourse ? lockManagedPdfCourse(courseId) : null;
         KnowledgeDocumentRepository.DocumentRow document = knowledgeDocumentRepository
                 .lock(documentId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "文档不存在: " + documentId));
-        requireManager(document.courseId());
-        boolean classCourse = courseAccess.isClassCourse(document.courseId());
-        if (classCourse) {
+        if (!pdfCourse) requireManager(courseId);
+        if (pdfCourse) {
             // Keep the current index usable if vector removal fails. A later parse must not serve stale excerpts.
             aiAgentClient.deleteKnowledgeDocumentVectors(documentId, document.courseId());
         }
@@ -347,17 +366,19 @@ public class KnowledgeBaseService {
                 document.contentType(),
                 content,
                 document.objectKey(),
-                classCourse,
+                pdfCourse,
                 document.knowledgePointId(),
-                classCourse ? topicName(document.courseId(), document.knowledgePointId()) : null);
+                pdfCourse ? topicName(document.courseId(), document.knowledgePointId()) : null);
         } catch (RuntimeException exception) {
             knowledgeDocumentRepository.deleteChunks(documentId);
             knowledgeDocumentRepository.updateIndexState(documentId, "failed", "failed", failureMessage(exception));
             knowledgeDocumentRepository.finishIndexAttempt(jobId, null, "failed", failureMessage(exception));
+            archiveEmptyPersonalCourse(course);
             throw new ExternalServiceException("AI 服务", "文档重建索引失败", exception);
         }
         knowledgeDocumentRepository.finishIndexAttempt(jobId, outcome.taskId(), outcome.jobStatus(), outcome.reason());
         if (!"succeeded".equals(outcome.jobStatus())) {
+            archiveEmptyPersonalCourse(course);
             throw new ExternalServiceException("AI 服务", outcome.reason());
         }
         return new DocumentUploadResult(
@@ -366,10 +387,10 @@ public class KnowledgeBaseService {
                 outcome.indexStatus(),
                 objectStorageService.provider(),
                 objectStorageService.bucket(),
-                classCourse ? null : document.objectKey(),
-                classCourse ? null : document.objectUrl(),
+                pdfCourse ? null : document.objectKey(),
+                pdfCourse ? null : document.objectUrl(),
                 document.storageStatus(),
-                classCourse ? null : signedUrl(document.objectKey()),
+                pdfCourse ? null : signedUrl(document.objectKey()),
                 outcome.safetyStatus(),
                 outcome.reason());
     }
@@ -385,8 +406,8 @@ public class KnowledgeBaseService {
         KnowledgeDocumentRepository.DocumentRow document = knowledgeDocumentRepository
                 .find(documentId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "文档不存在: " + documentId));
-        if (courseAccess.isClassCourse(document.courseId())) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "班级资料须在登录后打开原文");
+        if (courseAccess.isPdfCourse(document.courseId())) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "课程资料须在登录后打开原文");
         }
         SignedUrl signed = objectStorageService.signedDownloadUrl(document.objectKey());
         return new DocumentDownloadUrl(document.documentId(), signed.url(), signed.expiresAt());
@@ -395,7 +416,7 @@ public class KnowledgeBaseService {
     public CoursePdf openCoursePdf(long documentId) {
         var document = knowledgeDocumentRepository.find(documentId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "PDF 资料不存在"));
-        if (!courseAccess.isClassCourse(document.courseId()) || visibleDocument(document) == null) {
+        if (!courseAccess.isPdfCourse(document.courseId()) || visibleDocument(document) == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "PDF 资料不存在");
         }
         return new CoursePdf(document.filename(), objectStorageService.read(document.objectKey()));
@@ -404,6 +425,19 @@ public class KnowledgeBaseService {
     private void requireManager(long courseId) {
         if (!courseAccess.canManage(courseId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前角色无权管理该课程");
+        }
+    }
+
+    private CourseRepository.CourseRow lockManagedPdfCourse(long courseId) {
+        requireManager(courseId);
+        return courses.lockPdfCourse(courseId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "课程不存在"));
+    }
+
+    private void archiveEmptyPersonalCourse(CourseRepository.CourseRow course) {
+        if (course != null && "personal".equals(course.visibility()) && "active".equals(course.status())
+                && !knowledgeDocumentRepository.hasIndexedPdf(course.id())) {
+            courses.updateCourse(course.id(), null, null, "archived");
         }
     }
 
@@ -418,7 +452,7 @@ public class KnowledgeBaseService {
             String contentType,
             byte[] content,
             String objectKey,
-            boolean classCourse,
+            boolean pdfCourse,
             Long knowledgePointId,
             String topic) {
         KnowledgeIngestResult result = aiAgentClient.ingestKnowledgeDocument(new KnowledgeDocumentPayload(
@@ -427,7 +461,7 @@ public class KnowledgeBaseService {
                 filename == null || filename.isBlank() ? "untitled-document" : filename,
                 contentType,
                 content == null ? new byte[0] : content,
-                objectKey, classCourse ? knowledgePointId : null, topic, classCourse));
+                objectKey, pdfCourse ? knowledgePointId : null, topic, pdfCourse));
         if (result == null) {
             throw new ExternalServiceException("AI 服务", "知识库摄入未返回结果");
         }
@@ -484,9 +518,16 @@ public class KnowledgeBaseService {
 
     @Transactional
     public void deleteDocument(long documentId) {
+        long courseId = documentCourseId(documentId);
+        CourseRepository.CourseRow course = courseAccess.isPdfCourse(courseId) ? lockManagedPdfCourse(courseId) : null;
         KnowledgeDocumentRepository.DocumentRow document = knowledgeDocumentRepository
                 .lock(documentId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "文档不存在: " + documentId));
+        if (course != null && "personal".equals(course.visibility()) && "active".equals(course.status())
+                && document.indexed() && knowledgeDocumentRepository.list(courseId, null).stream()
+                        .noneMatch(other -> other.documentId() != documentId && other.indexed())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "请先归档课程或添加另一份已索引 PDF，再删除最后一份可用资料");
+        }
         aiAgentClient.deleteKnowledgeDocumentVectors(document.documentId(), document.courseId());
         knowledgeDocumentRepository.deleteChunks(documentId);
         int updated = knowledgeDocumentRepository.markDeleted(documentId);

@@ -81,7 +81,7 @@ class ChromaVectorStore:
         )
         hits = self._to_hits(result, requested_points)
         hits.sort(key=lambda item: item.score, reverse=True)
-        return hits[: max(1, min(top_k, 10))]
+        return hits[: max(1, min(top_k, 30))]
 
     def delete_document_chunks(self, course_id: int, document_id: int) -> int:
         collection = self._get_collection()

@@ -1,0 +1,1 @@
+ALTER TABLE review_links ADD COLUMN sample_roster_ready BOOLEAN NOT NULL DEFAULT FALSE;

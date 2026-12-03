@@ -108,7 +108,7 @@ public class AccountAccessService {
     private IssuedReviewLink createReviewLink(Long adminId, int hours) {
         Instant expiry = expiry(hours);
         String suffix = UUID.randomUUID().toString().replace("-", "");
-        String className = "评委演示班 " + suffix.substring(0, 6).toUpperCase(Locale.ROOT);
+        String className = ReviewDemoScenarioService.REVIEW_CLASS_NAME;
         long teacherId = users.create("review_teacher_" + suffix, passwords.hash(newCode("")), "teacher", "active");
         long studentId = users.create("review_student_" + suffix, passwords.hash(newCode("")), "student", "active");
         long classId = classes.create(className, "用于课程 PDF 发布和学生学习体验。", teacherId);

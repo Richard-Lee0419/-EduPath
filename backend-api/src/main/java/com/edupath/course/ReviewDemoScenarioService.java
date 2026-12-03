@@ -12,6 +12,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class ReviewDemoScenarioService {
+    public static final String REVIEW_CLASS_NAME = "测试2班";
+    private static final int REVIEW_CLASS_SIZE = 20;
     private static final String TOPIC = "Cache 地址拆分";
     private final JdbcTemplate jdbc;
     private final CourseRepository courses;
@@ -36,7 +38,10 @@ public class ReviewDemoScenarioService {
         Long preparedCourseId = jdbc.queryForObject(
                 "SELECT COALESCE(sample_course_id, 0) FROM review_links WHERE id = ? FOR UPDATE",
                 Long.class, linkId);
-        if (preparedCourseId != null && preparedCourseId > 0) return;
+        if (preparedCourseId != null && preparedCourseId > 0) {
+            prepareRoster(linkId, classId, preparedCourseId);
+            return;
+        }
 
         long courseId = courses.createCourse("REVIEW-" + linkId, TOPIC + " · 演示课",
                 "通过地址拆分和组索引练习，体验从讲义发布到学生学习的过程。",
@@ -64,6 +69,30 @@ public class ReviewDemoScenarioService {
             ), null, "评委体验预置的样例画像");
         }
         jdbc.update("UPDATE review_links SET sample_course_id = ? WHERE id = ?", courseId, linkId);
+        prepareRoster(linkId, classId, courseId);
+    }
+
+    private void prepareRoster(long linkId, long classId, long courseId) {
+        int reserved = jdbc.update("""
+                UPDATE review_links SET sample_roster_ready = TRUE WHERE id = ? AND sample_roster_ready = FALSE
+                """, linkId);
+        if (reserved == 0) return;
+        jdbc.update("""
+                UPDATE classes SET name = ?, description = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
+                """, REVIEW_CLASS_NAME, "预置 20 名示例学生，用于课程发布和学习洞察体验。", classId);
+        int enrolled = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM class_members WHERE class_id = ? AND role = 'student' AND status = 'active'
+                """, Integer.class, classId);
+        String passwordHash = passwords.hash(UUID.randomUUID().toString());
+        for (int number = enrolled + 1; number <= REVIEW_CLASS_SIZE; number++) {
+            String username = "review_student_" + UUID.randomUUID().toString().replace("-", "");
+            long userId = users.create(username, passwordHash, "student", "active");
+            addSampleStudent(linkId, userId, "示例学生 " + String.format(java.util.Locale.ROOT, "%02d", number));
+            classes.addMember(classId, userId, "student");
+            if (number % 3 != 0) {
+                recordSampleActivity(linkId, courseId, userId, 45 + (number * 7) % 51);
+            }
+        }
     }
 
     public List<SampleStudent> students(long teacherId) {

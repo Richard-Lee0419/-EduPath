@@ -67,16 +67,16 @@ public class QuizController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "quiz_id 和 answers 不能为空");
         }
         int courseId = quizService.accessibleQuizCourse(request.quizId());
-        boolean classCourse = quizService.isClassCourse(courseId);
-        String masteryAgent = classCourse ? "CourseMastery" : "ProfileAgent";
-        String masteryCompleted = classCourse ? "已记录班级课程掌握度" : "已创建画像新版本";
+        boolean pdfCourse = quizService.isPdfCourse(courseId);
+        String masteryAgent = pdfCourse ? "CourseMastery" : "ProfileAgent";
+        String masteryCompleted = pdfCourse ? "已记录课程掌握度" : "已创建画像新版本";
         List<AgentTaskService.AgentStepPlan> plans = List.of(
                 new AgentTaskService.AgentStepPlan("ScoringEngine", "正在执行确定性评分", "已完成确定性评分"),
                 new AgentTaskService.AgentStepPlan("KnowledgeAgent", "正在检索错题知识证据", "已检索错题知识证据"),
                 new AgentTaskService.AgentStepPlan("EvaluationAgent", "正在生成结构化评估", "已生成结构化评估"),
                 new AgentTaskService.AgentStepPlan("SafetyAgent", "正在核对评估与真实答题结果", "SafetyAgent 审查通过"),
                 new AgentTaskService.AgentStepPlan(masteryAgent,
-                        classCourse ? "正在记录课程测验结果" : "正在回写学习画像", masteryCompleted),
+                        pdfCourse ? "正在记录课程测验结果" : "正在回写学习画像", masteryCompleted),
                 new AgentTaskService.AgentStepPlan("PathAgent", "正在重规划未来三天", "已创建学习路径新版本"));
         return ApiResponse.success(agentTaskService.createCourseWorkflowTask(
                 "evaluation",

@@ -13,6 +13,8 @@ class SafetyAgent:
         output_text: str,
         evidence: list[RagEvidence],
         require_evidence: bool = True,
+        *,
+        check_claim_terms: bool = True,
     ) -> SafetyReview:
         issues: list[str] = []
         suggestions: list[str] = []
@@ -21,7 +23,7 @@ class SafetyAgent:
             suggestions.append("当前答案依据不足，应提示用户补充课程证据后再确认。")
         if any(term in output_text for term in self._blocked_terms):
             issues.append("包含不适合学习资源的风险表达")
-        if require_evidence and _has_high_risk_claim(output_text, self._high_risk_claim_terms) and not _claim_supported_by_evidence(
+        if require_evidence and check_claim_terms and _has_high_risk_claim(output_text, self._high_risk_claim_terms) and not _claim_supported_by_evidence(
             output_text, evidence, self._high_risk_claim_terms
         ):
             issues.append("数值或定义类重点表述缺少证据直接支持")

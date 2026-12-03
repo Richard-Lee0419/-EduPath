@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { getCourses, learningCourses } from '../api/course';
+import { coursePath, getCourses, isPdfCourse, learningCourses } from '../api/course';
 import { getEvaluationReport } from '../api/evaluation';
 import { generateLearningPath, getCurrentLearningPath } from '../api/learningPath';
 import { getCurrentProfile } from '../api/profile';
@@ -8,7 +8,6 @@ import { listResources } from '../api/resource';
 import { waitForAgentTask } from '../api/task';
 import type { EvaluationReport, LearningPath, PageKey, Profile } from '../types';
 import type { Course } from '@/types/api';
-import { appPath } from '@/appPath';
 
 defineProps<{ reviewDemo?: boolean }>();
 
@@ -27,6 +26,7 @@ const resourceCount = ref(0);
 const courseNames = ref<string[]>([]);
 const courseIds = ref<number[]>([]);
 const classCourses = ref<Course[]>([]);
+const personalCourses = ref<Course[]>([]);
 const loadError = ref('');
 const todayTaskLabel = '今日学习任务';
 const todayTaskLabelCharacters = Array.from(todayTaskLabel);
@@ -170,8 +170,9 @@ onMounted(async () => {
   try {
     const available = learningCourses(await getCourses());
     courseNames.value = available.map((course) => course.name);
-    courseIds.value = available.filter((course) => course.visibility !== 'class').map((course) => course.id);
+    courseIds.value = available.filter((course) => !isPdfCourse(course)).map((course) => course.id);
     classCourses.value = available.filter((course) => course.visibility === 'class');
+    personalCourses.value = available.filter((course) => course.visibility === 'personal');
   } catch (error) {
     loadError.value = error instanceof Error ? error.message : '课程目录加载失败';
   }
@@ -258,7 +259,18 @@ onMounted(async () => {
         <article v-for="course in classCourses" :key="course.id" class="learning-home__support-card interactive-card">
           <h3>{{ course.name }}</h3>
           <p v-if="course.description">{{ course.description }}</p>
-          <a :href="appPath(`/knowledge-base?course=${course.id}`)">进入课程</a>
+          <a class="learning-home__primary learning-home__course-link hover-scale" :href="coursePath('/knowledge-base', course.id)">进入课程</a>
+        </article>
+      </div>
+    </section>
+
+    <section v-if="personalCourses.length" aria-label="我的自建课程">
+      <h2>我的自建课程</h2>
+      <div class="learning-home__support-grid">
+        <article v-for="course in personalCourses" :key="course.id" class="learning-home__support-card interactive-card">
+          <h3>{{ course.name }}</h3>
+          <p v-if="course.description">{{ course.description }}</p>
+          <a class="learning-home__primary learning-home__course-link hover-scale" :href="coursePath('/knowledge-base', course.id)">进入课程</a>
         </article>
       </div>
     </section>
@@ -427,6 +439,21 @@ onMounted(async () => {
   background: linear-gradient(135deg, #0d8a79, #006f62);
   color: #fff;
   box-shadow: 0 20px 34px rgba(11, 119, 104, 0.18);
+}
+
+.learning-home__course-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  margin-top: 16px;
+  padding: 8px 20px;
+  text-decoration: none;
+}
+
+.learning-home__course-link:focus-visible {
+  outline: 2px solid var(--teal-dark);
+  outline-offset: 3px;
 }
 
 .learning-home__secondary {

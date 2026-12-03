@@ -26,7 +26,7 @@ public class PathAdjustmentRepository {
         boolean classPath = !courseIds.isEmpty();
         var args = new MapSqlParameterSource("student", studentId).addValue("courses", courseIds);
         String eventScope = classPath ? " AND course_id IN (:courses) "
-                : " AND NOT EXISTS (SELECT 1 FROM courses c WHERE c.id = learning_events.course_id AND c.visibility = 'class') ";
+                : " AND NOT EXISTS (SELECT 1 FROM courses c WHERE c.id = learning_events.course_id AND c.visibility IN ('class', 'personal')) ";
         String masteryScope = classPath ? " FROM class_course_mastery WHERE student_id = :student AND course_id IN (:courses) "
                 : " FROM knowledge_mastery WHERE student_id = :student ";
         List<Integer> recentScores = jdbc.query(

@@ -20,7 +20,7 @@ export type Course = {
   code: string;
   name: string;
   description: string;
-  visibility?: 'public' | 'class';
+  visibility?: 'public' | 'class' | 'personal';
   status?: 'draft' | 'active' | 'archived';
 };
 

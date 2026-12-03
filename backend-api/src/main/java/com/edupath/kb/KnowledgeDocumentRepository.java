@@ -230,6 +230,23 @@ public class KnowledgeDocumentRepository {
                 documentId);
     }
 
+    public List<CourseExcerpt> courseExcerpts(long courseId) {
+        return jdbcTemplate.query("""
+                SELECT document_id, filename, chunk_id, title, content FROM (
+                    SELECT d.document_id, d.filename, c.chunk_id, c.title, c.content,
+                           ROW_NUMBER() OVER (PARTITION BY d.document_id ORDER BY c.id) AS excerpt_order
+                    FROM knowledge_documents d
+                    JOIN knowledge_document_chunks c ON c.document_id = d.document_id AND c.status = 'active'
+                    WHERE d.course_id = ? AND d.deleted_at IS NULL
+                        AND d.parse_status = 'parsed' AND d.index_status = 'indexed'
+                ) indexed_excerpts
+                WHERE excerpt_order = 1 ORDER BY document_id DESC LIMIT 10
+                """, (rs, rowNum) -> new CourseExcerpt(rs.getLong("document_id"), rs.getString("filename"),
+                        rs.getString("chunk_id"), rs.getString("title"), rs.getString("content")), courseId);
+    }
+
+    public record CourseExcerpt(long documentId, String filename, String chunkId, String title, String content) {}
+
     private DocumentRow mapRow(ResultSet rs, int rowNum) throws SQLException {
         return new DocumentRow(
                 rs.getLong("document_id"),

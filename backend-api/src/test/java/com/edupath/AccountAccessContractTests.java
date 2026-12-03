@@ -72,20 +72,21 @@ class AccountAccessContractTests {
         String teacherToken = teacher.path("token").asText();
         JsonNode student = data(request("/api/auth/review",
                 Map.of("code", visit.path("code").asText(), "role", "student"), null));
-        long classId = data(mvc.perform(get("/api/classes").header("Authorization", bearer(teacherToken))))
-                .get(0).path("id").asLong();
+        JsonNode reviewClass = data(mvc.perform(get("/api/classes").header("Authorization", bearer(teacherToken)))).get(0);
+        assertThat(reviewClass.path("name").asText()).isEqualTo("测试2班");
+        long classId = reviewClass.path("id").asLong();
         mvc.perform(get("/api/classes/{id}/members", classId).header("Authorization", bearer(teacherToken)))
-                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data.length()").value(20))
                 .andExpect(jsonPath("$.data[0].user_id").value(student.path("user").path("id").asInt()));
         JsonNode roster = data(mvc.perform(get("/api/classes/review-students").header("Authorization", bearer(teacherToken))));
-        assertThat(roster.size()).isEqualTo(3);
+        assertThat(roster.size()).isEqualTo(21);
         mvc.perform(get("/api/classes/{id}/insights", classId).header("Authorization", bearer(teacherToken)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.summary.active_students").value(2))
-                .andExpect(jsonPath("$.data.summary.average_mastery").value(70.0));
+                .andExpect(jsonPath("$.data.summary.student_count").value(20))
+                .andExpect(jsonPath("$.data.summary.active_students").value(14));
         request("/api/classes/" + classId + "/members", Map.of("user_id", roster.get(2).path("user_id").asLong()), teacherToken)
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(3));
+                .andExpect(jsonPath("$.data.length()").value(21));
 
         JsonNode another = data(request(path, Map.of("role", "teacher"), null));
         String otherToken = another.path("session").path("token").asText();
@@ -142,7 +143,7 @@ class AccountAccessContractTests {
 
         mvc.perform(get("/api/classes/{id}/members", classId).header("Authorization", bearer(teacherToken)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data.length()").value(20))
                 .andExpect(jsonPath("$.data[0].user_id").value(student.path("user").path("id").asInt()));
         mvc.perform(get("/api/classes/{id}/members", classId).header("Authorization", bearer(studentToken)))
                 .andExpect(status().isForbidden());

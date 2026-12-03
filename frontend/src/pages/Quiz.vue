@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { getCurrentProfile } from '../api/profile';
-import { getCourses, getKnowledgePoints, learningCourses, requestedCourseId } from '../api/course';
+import { coursePath, getCourses, getKnowledgePoints, isPdfCourse, learningCourses, requestedCourseId } from '../api/course';
 import { generateQuiz, submitQuiz, type QuizQuestion, type QuizSubmitResult } from '../api/quiz';
 import CoursePdfPreview from '../components/CoursePdfPreview.vue';
 import type { Profile } from '../types';
@@ -18,7 +18,7 @@ const errorMessage = ref('');
 const courses = ref<Course[]>([]);
 const selectedCourseId = ref<number | null>(null);
 const requested = requestedCourseId();
-const classCourse = computed(() => courses.value.find((course) => course.id === selectedCourseId.value)?.visibility === 'class');
+const pdfCourse = computed(() => isPdfCourse(courses.value.find((course) => course.id === selectedCourseId.value)));
 const courseTopics = ref<KnowledgePoint[]>([]);
 const selectedTopicId = ref(0);
 const preview = ref<InstanceType<typeof CoursePdfPreview> | null>(null);
@@ -30,13 +30,13 @@ const evidence = ref<ResourceEvidence[]>([]);
 const submitResult = ref<QuizSubmitResult | null>(null);
 
 const targetKnowledgePoints = computed(() => {
-  if (classCourse.value) return [];
+  if (pdfCourse.value) return [];
   const points = profile.value?.weakPoints.filter(Boolean) ?? [];
   return points.slice(0, 3);
 });
 
 const generationSource = computed(() =>
-  classCourse.value ? '基于本班课程的 PDF 讲义生成测验题'
+  pdfCourse.value ? '基于所选课程的 PDF 讲义生成测验题'
     : profile.value && targetKnowledgePoints.value.length
     ? `基于当前学习画像薄弱点：${targetKnowledgePoints.value.join('、')}`
     : '未发现画像薄弱点，按当前课程知识库生成基础诊断题',
@@ -48,7 +48,7 @@ const runtimeSummary = computed(() => {
   if (runtime.mode === 'real_model') {
     return `${runtime.model || runtime.provider || '真实模型'} · ${runtime.call_count ?? 0} 次调用 · ${runtime.total_tokens ?? 0} Token`;
   }
-  return '确定性回退模式';
+  return pdfCourse.value ? '讲义摘录练习' : '确定性回退模式';
 });
 
 const completedAnswers = computed(() => questions.value.filter((question) => answers.value[question.question_id]).length);
@@ -76,7 +76,7 @@ const loadQuiz = async () => {
       selectedCourseId.value = null;
       throw new Error('课程不存在或当前账号没有访问权限。');
     }
-    courseTopics.value = classCourse.value ? await getKnowledgePoints(selectedCourseId.value) : [];
+    courseTopics.value = pdfCourse.value ? await getKnowledgePoints(selectedCourseId.value) : [];
     if (!courseTopics.value.some((topic) => topic.id === selectedTopicId.value)) selectedTopicId.value = 0;
     const quiz = await generateQuiz(
       {
@@ -158,7 +158,7 @@ onMounted(loadQuiz);
           <option v-if="!selectedCourseId" :value="null" disabled>选择课程</option>
           <option v-for="course in courses" :key="course.id" :value="course.id">{{ course.name }}</option>
         </select>
-        <select v-if="classCourse && courseTopics.length" v-model.number="selectedTopicId" aria-label="选择测验知识点" :disabled="loading || submitting" @change="loadQuiz">
+        <select v-if="pdfCourse && courseTopics.length" v-model.number="selectedTopicId" aria-label="选择测验知识点" :disabled="loading || submitting" @change="loadQuiz">
           <option :value="0">整门课程</option>
           <option v-for="topic in courseTopics" :key="topic.id" :value="topic.id">{{ topic.name }}</option>
         </select>
@@ -174,7 +174,7 @@ onMounted(loadQuiz);
     </div>
     <p v-if="errorMessage" class="quiz-error">{{ errorMessage }}</p>
 
-    <p v-if="loading" class="quiz-state">KnowledgeAgent 正在检索课程证据，QuizAgent 将只生成 3 道以内的结构化单选题…</p>
+    <p v-if="loading" class="quiz-state">{{ pdfCourse ? '正在读取课程讲义并准备测验…' : '正在检索课程证据并生成测验…' }}</p>
     <template v-else-if="questions.length">
       <section class="quiz-meta interactive-card">
         <div>
@@ -216,7 +216,7 @@ onMounted(loadQuiz);
       <footer class="quiz-submit interactive-card">
         <div>
           <strong>已完成 {{ completedAnswers }} / {{ questions.length }}</strong>
-          <p>{{ classCourse ? '提交后按题目判分并更新本课程的学习记录。' : '提交后由后端确定性判分，再经 EvaluationAgent、ProfileAgent 和 PathAgent 自动重规划未来三天。' }}</p>
+          <p>{{ pdfCourse ? '提交后按题目判分并更新本课程的学习记录。' : '提交后由后端确定性判分，再经 EvaluationAgent、ProfileAgent 和 PathAgent 自动重规划未来三天。' }}</p>
         </div>
         <button class="primary-action hover-scale" type="button" :disabled="submitting" @click="submitCurrentQuiz">
           {{ submitting ? `评估中 ${taskProgress}%` : '提交并生成评估' }}
@@ -230,8 +230,8 @@ onMounted(loadQuiz);
         </div>
         <div class="evaluation-copy">
           <span>EvaluationAgent 结论</span>
-          <h2>{{ submitResult.evaluation.summary || (classCourse ? '课程评估已更新' : '评估与画像已更新') }}</h2>
-          <a v-if="classCourse" :href="`/evaluation?course=${selectedCourseId}`">查看课程评估</a>
+          <h2>{{ submitResult.evaluation.summary || (pdfCourse ? '课程评估已更新' : '评估与画像已更新') }}</h2>
+          <a v-if="pdfCourse" :href="coursePath('/evaluation', selectedCourseId)">查看课程评估</a>
           <p v-if="submitResult.evaluation.weakPoints.length">
             薄弱点：{{ submitResult.evaluation.weakPoints.join('、') }}
           </p>
@@ -241,6 +241,17 @@ onMounted(loadQuiz);
           </ul>
           <small>画像版本已回写 · 来源 {{ submitResult.sourceTaskId || submitResult.taskId }}</small>
         </div>
+      </section>
+
+      <section v-if="submitResult?.questionResults.length" class="evidence-panel interactive-card" aria-label="逐题解析">
+        <h2>逐题解析</h2>
+        <ol>
+          <li v-for="result in submitResult.questionResults" :key="result.questionId">
+            <strong>{{ result.stem }}</strong>
+            <p>{{ result.correct ? '答对了' : '答错了' }} · 正确选项 {{ result.correctAnswer }}</p>
+            <p>{{ result.explanation }}</p>
+          </li>
+        </ol>
       </section>
 
       <section v-if="submitResult?.pathUpdate.updated" class="path-update-card interactive-card">

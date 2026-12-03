@@ -6,7 +6,7 @@ import {
   getCurrentLearningPath,
   startBehaviorPathReplan,
 } from '../api/learningPath';
-import { getCourses, learningCourses, requestedCourseId } from '../api/course';
+import { coursePath, getCourses, isPdfCourse, learningCourses, requestedCourseId } from '../api/course';
 import { waitForAgentTask } from '../api/task';
 import SplitText from '../components/SplitText.vue';
 import { shouldEmitExposure, track } from '../research';
@@ -50,8 +50,9 @@ const deferredDay = ref<number | null>(null);
 const courses = ref<Course[]>([]);
 const selectedCourseId = ref<number | null>(requestedCourseId());
 const selectedCourse = computed(() => courses.value.find((course) => course.id === selectedCourseId.value));
-const classCourses = computed(() => courses.value.filter((course) => course.visibility === 'class'));
-const defaultCourseIds = computed(() => courses.value.filter((course) => course.visibility !== 'class').map((course) => course.id));
+const pdfCourses = computed(() => courses.value.filter(isPdfCourse));
+const pdfCourse = computed(() => isPdfCourse(selectedCourse.value));
+const defaultCourseIds = computed(() => courses.value.filter((course) => !isPdfCourse(course)).map((course) => course.id));
 const courseControlsDisabled = computed(() => loading.value || generating.value || behaviorReplanning.value || completingDay.value !== null);
 
 const pathNodes = computed<PathNode[]>(() => {
@@ -252,12 +253,12 @@ onMounted(async () => {
     <section class="path-hero">
       <div>
         <SplitText tag="h1" text="个性化学习路径" />
-        <p>{{ selectedCourse?.visibility === 'class' ? '根据本课程资料和学习记录制定路径。' : '该路径根据画像、练习结果和薄弱点动态生成。' }}</p>
-        <label v-if="classCourses.length || selectedCourseId" class="path-course-select">
+        <p>{{ pdfCourse ? '根据本课程资料和学习记录制定路径。' : '该路径根据画像、练习结果和薄弱点动态生成。' }}</p>
+        <label v-if="pdfCourses.length || selectedCourseId" class="path-course-select">
           课程
           <select v-model.number="selectedCourseId" :disabled="courseControlsDisabled" @change="changeCourse">
             <option :value="null">平台课程综合路径</option>
-            <option v-for="course in classCourses" :key="course.id" :value="course.id">{{ course.name }}</option>
+            <option v-for="course in pdfCourses" :key="course.id" :value="course.id">{{ course.name }}</option>
           </select>
         </label>
         <small class="path-version">{{ pathVersionSummary }}</small>
@@ -371,7 +372,7 @@ onMounted(async () => {
           <span>下一阶段测试</span>
           <strong>{{ nextTestName }}</strong>
           <p>预计 3 个学习阶段后到达。</p>
-          <a v-if="selectedCourse?.visibility === 'class'" :href="`/quiz?course=${selectedCourse.id}`">进入本课程测验</a>
+          <a v-if="pdfCourse" :href="coursePath('/quiz', selectedCourseId)">进入本课程测验</a>
         </article>
 
         <article class="recent-adjust-card interactive-card">
@@ -386,7 +387,7 @@ onMounted(async () => {
           <div class="adjust-row">
             <span>当前重点</span>
             <strong>{{ focusPoint }}</strong>
-            <a v-if="selectedCourseId" :href="`/evaluation?course=${selectedCourseId}`">查看评估</a>
+            <a v-if="selectedCourseId" :href="coursePath('/evaluation', selectedCourseId)">查看评估</a>
             <button v-else type="button" @click="$emit('navigate', 'evaluation')">+</button>
           </div>
         </article>

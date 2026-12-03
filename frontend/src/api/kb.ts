@@ -82,6 +82,9 @@ export const reindexKnowledgeDocument = (id: number) => apiPost<TaskCreated>(`/k
 
 export const deleteKnowledgeDocument = (id: number) => apiDelete(`/kb/documents/${id}`);
 
+export const listCourseExcerpts = (courseId: number) =>
+  apiGet<KnowledgeSearchItem[]>(`/kb/courses/${courseId}/excerpts`);
+
 export function searchKnowledgeBase(courseId: number, query: string, topK = 5) {
   return apiPost<KnowledgeSearchResult>("/kb/search", {
     course_id: courseId,

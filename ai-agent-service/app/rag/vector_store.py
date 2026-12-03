@@ -110,7 +110,7 @@ class VectorStore:
                 )
             )
         hits.sort(key=lambda item: item.score, reverse=True)
-        return hits[: max(1, min(top_k, 10))]
+        return hits[: max(1, min(top_k, 30))]
 
     def _uses_dense_records(self) -> bool:
         return any(record.dense_embedding is not None for record in self._records.values())

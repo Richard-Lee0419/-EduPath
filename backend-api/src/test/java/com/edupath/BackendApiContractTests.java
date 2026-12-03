@@ -1,11 +1,14 @@
 package com.edupath;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -92,6 +95,103 @@ class BackendApiContractTests {
     void removeAuditResourceFixtures() {
         jdbcTemplate.update("DELETE FROM resource_interactions WHERE resource_id LIKE 'audit_%'");
         jdbcTemplate.update("DELETE FROM resources WHERE resource_id LIKE 'audit_%' OR source_task_id = 'quality-draft'");
+    }
+
+    @Test
+    void studentPdfCourseStaysPrivateFromDraftThroughArchive() throws Exception {
+        String owner = bearer(registerStudent("personal_course_owner_" + System.nanoTime()));
+        String outsider = bearer(registerStudent("personal_course_outsider_" + System.nanoTime()));
+        String admin = bearer(loginToken("admin"));
+        String teacher = bearer(loginToken("teacher"));
+        String newCourse = """
+                {"name":"Personal Graph Theory","description":"Two chapters","topics":["Graph cuts","Flow networks"]}
+                """;
+        String created = mockMvc.perform(post("/api/personal-courses").header("Authorization", owner)
+                        .contentType(MediaType.APPLICATION_JSON).content(newCourse))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("draft"))
+                .andExpect(jsonPath("$.data.class_ids").isEmpty())
+                .andExpect(jsonPath("$.data.course_model_allowed").value(false))
+                .andExpect(jsonPath("$.data.topics.length()").value(2))
+                .andReturn().getResponse().getContentAsString();
+        int courseId = JsonPath.read(created, "$.data.id");
+        int topicId = JsonPath.read(created, "$.data.topics[0].id");
+        String edit = "/api/personal-courses/" + courseId;
+        for (String other : List.of(outsider, teacher, admin)) {
+            mockMvc.perform(patch(edit).header("Authorization", other).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"course_model_allowed\":true}"))
+                    .andExpect(status().is4xxClientError());
+        }
+        for (boolean allow : List.of(true, false)) {
+            mockMvc.perform(patch(edit).header("Authorization", owner).contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"course_model_allowed\":" + allow + "}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.course_model_allowed").value(allow));
+        }
+        String activation = "/api/personal-courses/" + courseId + "/activation";
+        String tutorRequest = "{\"course_id\":" + courseId + ",\"question\":\"What is a graph cut?\"}";
+        mockMvc.perform(get("/api/courses").header("Authorization", owner))
+                .andExpect(jsonPath("$.data[*].id", not(hasItem(courseId))));
+        mockMvc.perform(get("/api/personal-courses").header("Authorization", owner))
+                .andExpect(jsonPath("$.data[*].id", hasItem(courseId)));
+        mockMvc.perform(get("/api/personal-courses").header("Authorization", outsider))
+                .andExpect(jsonPath("$.data[*].id", not(hasItem(courseId))));
+        mockMvc.perform(put(activation).header("Authorization", owner).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"active\":true}"))
+                .andExpect(status().isConflict());
+        mockMvc.perform(post("/api/tutor/chat").header("Authorization", owner).contentType(MediaType.APPLICATION_JSON)
+                        .content(tutorRequest))
+                .andExpect(status().isConflict());
+
+        byte[] firstPdf = "%PDF-1.4 Graph cuts".getBytes(StandardCharsets.UTF_8);
+        int firstDoc = uploadPrivateCoursePdf(owner, courseId, topicId, "Graph cuts.pdf", firstPdf);
+        assertThat(aiAgentClient.lastIngestPayload.requirePdfPages()).isTrue();
+        assertThat(aiAgentClient.lastIngestPayload.knowledgePoint()).isEqualTo("Graph cuts");
+        int secondDoc = uploadPrivateCoursePdf(owner, courseId, null, "Flows.pdf",
+                "%PDF-1.4 Flow networks".getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(get("/api/kb/documents").header("Authorization", owner)
+                        .param("courseId", String.valueOf(courseId)))
+                .andExpect(jsonPath("$.data.length()").value(2));
+        mockMvc.perform(get("/api/kb/documents/{id}/content", firstDoc).header("Authorization", owner))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(put(activation).header("Authorization", owner).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"active\":true}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("active"));
+        mockMvc.perform(get("/api/courses").header("Authorization", owner))
+                .andExpect(jsonPath("$.data[?(@.id == " + courseId + ")].visibility", hasItem("personal")));
+        for (String viewer : List.of(outsider, teacher, admin)) {
+            mockMvc.perform(get("/api/courses").header("Authorization", viewer))
+                    .andExpect(jsonPath("$.data[*].id", not(hasItem(courseId))));
+            mockMvc.perform(get("/api/courses/{id}/knowledge-points", courseId).header("Authorization", viewer))
+                    .andExpect(status().isNotFound());
+            mockMvc.perform(get("/api/kb/documents/{id}/content", firstDoc).header("Authorization", viewer))
+                    .andExpect(status().isNotFound());
+            mockMvc.perform(post("/api/tutor/chat").header("Authorization", viewer).contentType(MediaType.APPLICATION_JSON)
+                            .content(tutorRequest))
+                    .andExpect(status().isNotFound());
+        }
+        mockMvc.perform(delete("/api/kb/documents/{id}", firstDoc).header("Authorization", owner))
+                .andExpect(status().isOk());
+        mockMvc.perform(delete("/api/kb/documents/{id}", secondDoc).header("Authorization", owner))
+                .andExpect(status().isConflict());
+        mockMvc.perform(put(activation).header("Authorization", owner).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"active\":false}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("archived"));
+        mockMvc.perform(get("/api/courses").header("Authorization", owner))
+                .andExpect(jsonPath("$.data[*].id", not(hasItem(courseId))));
+        mockMvc.perform(delete("/api/kb/documents/{id}", secondDoc).header("Authorization", owner))
+                .andExpect(status().isOk());
+    }
+
+    private int uploadPrivateCoursePdf(String owner, int courseId, Integer topicId, String name, byte[] content)
+            throws Exception {
+        var upload = multipart("/api/kb/upload").file(new MockMultipartFile("file", name, "application/pdf", content))
+                .param("courseId", String.valueOf(courseId)).header("Authorization", owner);
+        if (topicId != null) upload.param("knowledgePointId", String.valueOf(topicId));
+        return JsonPath.read(mockMvc.perform(upload).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.index_status").value("indexed"))
+                .andExpect(jsonPath("$.data.object_key").doesNotExist())
+                .andReturn().getResponse().getContentAsString(), "$.data.document_id");
     }
 
     @Test

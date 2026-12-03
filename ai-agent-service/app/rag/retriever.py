@@ -6,7 +6,7 @@ from app.core.config import settings
 from app.rag.chunker import Chunker, RagChunk
 from app.rag.chroma_vector_store import ChromaVectorStore
 from app.rag.document_loader import DocumentLoader, SourceDocument
-from app.rag.lexical_retrieval import has_query_overlap
+from app.rag.lexical_retrieval import CourseQuery, LexicalDocument, bm25_scores, has_query_overlap
 from app.rag.vector_store import SearchHit, VectorStore
 
 
@@ -66,17 +66,16 @@ class Retriever:
         limit = max(1, min(top_k, 10))
         point_filter = set(knowledge_point_ids or []) if require_knowledge_points else set()
         candidate_points = knowledge_point_ids
+        course_query = CourseQuery(query) if require_relevance else None
         if point_filter:
             candidate_points = sorted(point_filter | {0})
         hits = self.vector_store.search(
             course_id=course_id,
-            query=query,
-            top_k=10 if require_relevance or point_filter else limit,
+            query=f"{query} {course_query.terms}" if course_query and course_query.aliases else query,
+            top_k=24 if require_relevance else 10 if point_filter else limit,
             knowledge_point_ids=candidate_points,
             require_knowledge_points=bool(point_filter),
         )
-        if require_relevance:
-            hits = [hit for hit in hits if has_query_overlap(query, hit.content)]
         if point_filter:
             topic_query = knowledge_point_query.strip() or query
             hits = [
@@ -84,7 +83,19 @@ class Retriever:
                 if point_filter.intersection((hit.knowledge_point_id, *hit.related_knowledge_point_ids))
                 or (hit.knowledge_point_id == 0 and hit.page is not None and has_query_overlap(topic_query, hit.content))
             ]
+        if course_query:
+            hits = self._rank_course_hits(course_query, hits)
         return [self._to_evidence(hit) for hit in hits[:limit]]
+
+    @staticmethod
+    def _rank_course_hits(query: CourseQuery, hits: list[SearchHit]) -> list[SearchHit]:
+        ranked = [(hit, strength) for hit in hits if (strength := query.strength(query.match(hit.content))) > 0]
+        lexical = bm25_scores(query.terms, [LexicalDocument(hit.chunk_id, hit.content) for hit, _ in ranked])
+        ranked.sort(
+            key=lambda item: item[1] + lexical.get(item[0].chunk_id, 0.0) + 0.35 * max(0.0, item[0].score),
+            reverse=True,
+        )
+        return [hit for hit, _ in ranked]
 
     def ingest_uploaded_document(
         self,

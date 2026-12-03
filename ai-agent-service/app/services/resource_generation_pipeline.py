@@ -21,7 +21,9 @@ from app.schemas.resource_schema import (
     SafetyReview,
 )
 from app.services.llm_gateway import LLMCallMetadata, LLMGateway, LLMGatewayError
+from app.services.course_teaching_planner import plan_course_teaching, teaching_evidence
 from app.services.personalization import PersonalizationContext
+from app.services.privacy import deidentify_text
 from app.services.resource_quality_evaluator import ResourceQualityEvaluator
 from app.services.task_manager import task_manager
 
@@ -206,7 +208,10 @@ class ResourceGenerationPipeline:
             else:
                 task_manager.complete_task(task_id, result)
         except Exception as exception:
-            task_manager.fail_task(task_id, _safe_error(exception))
+            detail = _safe_error(exception)
+            if request.local_only and request.course_model_allowed and not detail.startswith("网站 AI 尚未配置"):
+                detail = "本次未生成通过复核的学习资源，请缩小到一个知识点或稍后重试。"
+            task_manager.fail_task(task_id, detail)
 
     def _run(
         self,
@@ -215,6 +220,10 @@ class ResourceGenerationPipeline:
         resource_types: list[str],
         planned_agents: list[str],
     ) -> dict[str, object]:
+        course_model = request.local_only and request.course_model_allowed
+        if course_model and not self.llm_gateway.is_configured:
+            raise LLMGatewayError("网站 AI 尚未配置，暂时无法生成本课程的学习资源。")
+        model_calls: list[ModelCallRecord] = []
         profile = _profile_snapshot(request)
         self._step(task_id, "ProfileAgent", "running", "正在解析去标识化学习画像", 5)
         personalization = PersonalizationContext.from_profile(profile, request.difficulty)
@@ -226,14 +235,28 @@ class ResourceGenerationPipeline:
         evidence = self.knowledge_agent.retrieve(
             course_id=request.course_id,
             query=query,
-            top_k=5,
+            top_k=8 if course_model else 5,
             knowledge_point_ids=request.knowledge_point_ids,
             require_knowledge_points=request.local_only,
             knowledge_point_query=topic_query,
         )
         if not evidence:
             raise RuntimeError("KnowledgeAgent did not retrieve course evidence")
-        knowledge_points = self.knowledge_agent.topic_names(evidence)
+        if course_model:
+            self._step(task_id, "CourseTeachingPlanner", "running", "正在判断学科、学习目标和易错点", 29)
+            teaching_plan, evidence = plan_course_teaching(
+                self.llm_gateway, self.knowledge_agent, course_id=request.course_id, evidence=evidence,
+                goal=request.goal, topics=request.knowledge_points, difficulty=request.difficulty,
+                kind="学习资源", calls=model_calls,
+            )
+            self._step(task_id, "CourseTeachingPlanner", "success", "已明确教学重点并补查相关原文", 32)
+            knowledge_points = [teaching_plan.focus]
+            teaching_context = {"teaching_plan": teaching_plan.model_dump()}
+            model_evidence = teaching_evidence(evidence)
+        else:
+            knowledge_points = self.knowledge_agent.topic_names(evidence)
+            teaching_context = {}
+            model_evidence = [_evidence_context(item) for item in evidence]
         topic = "、".join(knowledge_points)
         self._step(
             task_id,
@@ -253,15 +276,14 @@ class ResourceGenerationPipeline:
         )
 
         resources: list[GeneratedResource] = []
-        model_calls: list[ModelCallRecord] = []
-        use_model = self.llm_gateway.is_configured and not request.local_only
+        use_model = self.llm_gateway.is_configured and (not request.local_only or course_model)
         resource_span = 48
         for index, resource_type in enumerate(resource_types):
             agent = _agent_for(resource_type)
             start_progress = 36 + int(index * resource_span / max(len(resource_types), 1))
             end_progress = 36 + int((index + 1) * resource_span / max(len(resource_types), 1))
             self._step(task_id, agent, "running", f"正在生成 {resource_type} 结构化学习资源", start_progress)
-            baseline = self.baseline_generator(
+            baseline = None if course_model else self.baseline_generator(
                 resource_type,
                 topic,
                 personalization.effective_difficulty,
@@ -269,26 +291,23 @@ class ResourceGenerationPipeline:
                 evidence,
                 personalization,
             )
-            generated = baseline.model_copy(
-                update={"evidence_chunk_ids": [item.chunk_id for item in evidence[:3]]}
-            )
             if use_model:
                 model_context = {
                     "task": {
                         "course_id": request.course_id,
                         "resource_type": resource_type,
-                        "goal": request.goal,
+                        "goal": _course_goal(request.goal, course_model),
                         "difficulty": personalization.effective_difficulty,
                         "knowledge_points": knowledge_points,
                     },
                     "learner_context": _learner_context(profile, personalization),
-                    "baseline": baseline.model_dump(),
-                    "evidence": [_evidence_context(item) for item in evidence],
+                    **(teaching_context if course_model else {"baseline": baseline.model_dump() if baseline else None}),
+                    "evidence": model_evidence,
                 }
                 generated = self._generate_with_model(
                     agent=agent,
                     resource_type=resource_type,
-                    prompt=_resource_prompt(agent, resource_type),
+                    prompt=_resource_prompt(agent, resource_type) + (_course_resource_instructions() if course_model else ""),
                     context=model_context,
                     baseline=baseline,
                     personalization=personalization,
@@ -296,11 +315,14 @@ class ResourceGenerationPipeline:
                     evidence=evidence,
                     model_calls=model_calls,
                 )
+            else:
+                assert baseline is not None
+                generated = baseline.model_copy(update={"evidence_chunk_ids": [item.chunk_id for item in evidence[:3]]})
             self._step(task_id, agent, "success", f"已生成 {resource_type} 并完成结构校验", end_progress)
             resources.append(generated)
 
         self._step(task_id, "SafetyAgent", "running", "正在执行事实一致性与内容安全审查", 88)
-        safety = self._review_resources(resources, evidence, model_calls, use_model=use_model)
+        safety = self._review_resources(resources, evidence, model_calls, use_model=use_model, course_model=course_model)
         safety_revision_rounds = 0
         if use_model and not safety.passed:
             safety_revision_rounds = 1
@@ -326,19 +348,20 @@ class ResourceGenerationPipeline:
                     "task": {
                         "course_id": request.course_id,
                         "resource_type": resource_type,
-                        "goal": request.goal,
+                        "goal": _course_goal(request.goal, course_model),
                         "difficulty": personalization.effective_difficulty,
                         "knowledge_points": knowledge_points,
                     },
                     "learner_context": _learner_context(profile, personalization),
                     "previous_resource": resource.model_dump(),
                     "safety_feedback": safety.model_dump(),
-                    "evidence": [_evidence_context(item) for item in evidence],
+                    **teaching_context,
+                    "evidence": model_evidence,
                 }
                 revised = self._generate_with_model(
                     agent=agent,
                     resource_type=resource_type,
-                    prompt=_resource_revision_prompt(agent, resource_type),
+                    prompt=_resource_revision_prompt(agent, resource_type) + (_course_resource_instructions() if course_model else ""),
                     context=revision_context,
                     baseline=resource,
                     personalization=personalization,
@@ -356,7 +379,7 @@ class ResourceGenerationPipeline:
                 )
             resources = revised_resources
             self._step(task_id, "SafetyAgent", "running", "正在复核修订后的资源", 96)
-            safety = self._review_resources(resources, evidence, model_calls, use_model=use_model)
+            safety = self._review_resources(resources, evidence, model_calls, use_model=use_model, course_model=course_model)
         resources = self._evaluate_quality(
             resources,
             evidence,
@@ -390,19 +413,20 @@ class ResourceGenerationPipeline:
                     "task": {
                         "course_id": request.course_id,
                         "resource_type": resource_type,
-                        "goal": request.goal,
+                        "goal": _course_goal(request.goal, course_model),
                         "difficulty": personalization.effective_difficulty,
                         "knowledge_points": knowledge_points,
                     },
                     "learner_context": _learner_context(profile, personalization),
                     "previous_resource": resource.model_dump(),
                     "quality_feedback": _quality_feedback(resource),
-                    "evidence": [_evidence_context(item) for item in evidence],
+                    **teaching_context,
+                    "evidence": model_evidence,
                 }
                 revised = self._generate_with_model(
                     agent=agent,
                     resource_type=resource_type,
-                    prompt=_quality_revision_prompt(agent, resource_type),
+                    prompt=_quality_revision_prompt(agent, resource_type) + (_course_resource_instructions() if course_model else ""),
                     context=revision_context,
                     baseline=resource,
                     personalization=personalization,
@@ -419,7 +443,7 @@ class ResourceGenerationPipeline:
                     min(revision_progress + 1, 99),
                 )
             self._step(task_id, "SafetyAgent", "running", "正在复核质量修订后的资源", 99)
-            safety = self._review_resources(resources, evidence, model_calls, use_model=use_model)
+            safety = self._review_resources(resources, evidence, model_calls, use_model=use_model, course_model=course_model)
             resources = self._evaluate_quality(
                 resources,
                 evidence,
@@ -428,6 +452,9 @@ class ResourceGenerationPipeline:
             )
 
         safety_status = "passed" if safety.passed else "review_required"
+        if course_model and any(resource.quality_evaluation is None or not resource.quality_evaluation.gate_passed
+                                for resource in resources):
+            raise LLMGatewayError("课程资源未通过教学质量复核")
         self._step(
             task_id,
             "SafetyAgent",
@@ -459,7 +486,7 @@ class ResourceGenerationPipeline:
         resource_type: str,
         prompt: str,
         context: dict[str, object],
-        baseline: GeneratedResource,
+        baseline: GeneratedResource | None,
         personalization: PersonalizationContext,
         knowledge_points: list[str],
         evidence: list[RagEvidence],
@@ -486,6 +513,7 @@ class ResourceGenerationPipeline:
                     personalization,
                     knowledge_points,
                     evidence,
+                    course_model="teaching_plan" in context,
                 )
             except LLMGatewayError as exception:
                 if validation_attempt == 1:
@@ -521,10 +549,12 @@ class ResourceGenerationPipeline:
         model_calls: list[ModelCallRecord],
         *,
         use_model: bool,
+        course_model: bool = False,
     ) -> SafetyReview:
         deterministic_review = self.safety_agent.review(
             output_text="\n".join(resource.content for resource in resources),
             evidence=evidence,
+            **({"check_claim_terms": False} if course_model else {}),
         )
         if not use_model:
             return deterministic_review
@@ -538,7 +568,7 @@ class ResourceGenerationPipeline:
                 }
                 for resource in resources
             ],
-            "evidence": [_evidence_context(item) for item in evidence],
+            "evidence": teaching_evidence(evidence) if course_model else [_evidence_context(item) for item in evidence],
             "deterministic_review": deterministic_review.model_dump(),
         }
         validation_error = ""
@@ -550,7 +580,8 @@ class ResourceGenerationPipeline:
                 else ""
             )
             completion = self.llm_gateway.complete_json_with_metadata(
-                _safety_prompt() + repair_instruction,
+                _safety_prompt() + ("逐项验算例题，核对公式、条件和答案。原创例题数据可自设，但题目必须完整、结论可从证据推导。"
+                                    if course_model else "") + repair_instruction,
                 safety_context,
                 max_output_tokens=4096,
             )
@@ -569,7 +600,10 @@ class ResourceGenerationPipeline:
         profile = _profile_snapshot(request)
         personalization = PersonalizationContext.from_profile(profile, request.difficulty)
         resource_types = self.planner_agent.order(list(request.resource_types), personalization)
-        return personalization, resource_types, self.planner_agent.plan(resource_types)
+        agents = self.planner_agent.plan(resource_types)
+        if request.local_only and request.course_model_allowed:
+            agents.insert(agents.index("KnowledgeAgent") + 1, "CourseTeachingPlanner")
+        return personalization, resource_types, agents
 
     def _step(self, task_id: str, agent: str, status: str, message: str, progress: int) -> None:
         task_manager.update_step(task_id, agent, status, message, progress)
@@ -691,6 +725,22 @@ def _safety_prompt() -> str:
     )
 
 
+def _course_resource_instructions() -> str:
+    return (
+        "按 teaching_plan 的学科和学习目标设计内容。讲清概念为何成立、条件何时适用、"
+        "学生如何判断该用什么方法。讲义至少给一个原创例题、清楚的逐步解答和一道迁移练习。"
+        "原创题的数据可自行设定并标为教学示例，学生答题所需信息要完整。用正确规则验算。"
+        "禁止把 PDF 提取段落直接拼成讲义，禁止套用和学科无关的输入规模、状态变化话术。"
+        "重要定义或方法在正文用 [chunk_id] 引用，证据充足时至少引用三段相关原文。"
+        "公式用独立一行的 $$...$$ 显示 LaTeX，"
+        "不要复制 PDF 提取出来的断行公式。小测或题库中的选项必须同类且可解释。"
+    )
+
+
+def _course_goal(goal: str, course_model: bool) -> str:
+    return deidentify_text(goal)[:500] if course_model else goal
+
+
 def _resource_revision_prompt(agent: str, resource_type: str) -> str:
     return (
         _resource_prompt(agent, resource_type)
@@ -736,10 +786,12 @@ def _resource_evidence(item: RagEvidence) -> ResourceEvidence:
 def _validated_resource(
     payload: dict[str, object],
     resource_type: str,
-    baseline: GeneratedResource,
+    baseline: GeneratedResource | None,
     personalization: PersonalizationContext,
     knowledge_points: list[str],
     evidence: list[RagEvidence],
+    *,
+    course_model: bool = False,
 ) -> GeneratedResource:
     candidate = payload.get("resource")
     if not isinstance(candidate, dict):
@@ -757,6 +809,10 @@ def _validated_resource(
     cited = [chunk_id for chunk_id in generated.evidence_chunk_ids if chunk_id in allowed_chunk_ids]
     if not cited:
         raise LLMGatewayError("resource agent did not return any valid evidence_chunk_ids")
+    if course_model and (len(cited) != len(generated.evidence_chunk_ids)
+                         or not any(f"[{chunk_id}]" in content for chunk_id in cited)
+                         or (resource_type == "lecture" and not all(word in content for word in ("例", "练习")))):
+        raise LLMGatewayError("资源须在正文引用已检索证据，讲义须含例题和迁移练习")
     if not any(f"[{chunk_id}]" in content for chunk_id in cited):
         evidence_titles = {item.chunk_id: item.title for item in evidence}
         citation_index = "\n".join(
@@ -768,7 +824,7 @@ def _validated_resource(
             "resource_type": resource_type,
             "difficulty": personalization.effective_difficulty,
             "knowledge_points": knowledge_points,
-            "personalized_reason": generated.personalized_reason or baseline.personalized_reason,
+            "personalized_reason": generated.personalized_reason or (baseline.personalized_reason if baseline else ""),
             "estimated_minutes": min(max(generated.estimated_minutes, 5), 180),
             "profile_fingerprint": personalization.fingerprint,
             "evidence_chunk_ids": cited,

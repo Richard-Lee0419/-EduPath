@@ -1,5 +1,6 @@
 package com.edupath.course;
 
+import com.edupath.auth.JwtService.AuthPrincipal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
@@ -10,6 +11,9 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 public class CourseRepository {
+    public void setCourseModelAllowed(long courseId, boolean allowed) {
+        jdbcTemplate.update("UPDATE courses SET course_model_allowed = ? WHERE id = ?", allowed, courseId);
+    }
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -26,6 +30,25 @@ public class CourseRepository {
                 ORDER BY id ASC
                 """,
                 this::mapCourse);
+    }
+
+    public List<CourseRow> listReadableCourses(AuthPrincipal principal) {
+        var scope = CourseAccess.unreadableCourse("c.id", principal);
+        return jdbcTemplate.query("""
+                SELECT c.id, c.code, c.name, c.description, c.status, c.visibility
+                FROM courses c
+                WHERE c.status <> 'deleted'
+                  AND (c.visibility <> 'personal' OR c.status = 'active')
+                  AND NOT EXISTS (SELECT 1 FROM courses hidden_course WHERE
+                """ + scope.sql() + ") ORDER BY c.id ASC", this::mapCourse, scope.arguments().toArray());
+    }
+
+    public List<CourseRow> listPersonalCourses(long ownerId) {
+        return jdbcTemplate.query("""
+                SELECT id, code, name, description, status, visibility FROM courses
+                WHERE visibility = 'personal' AND created_by = ? AND status <> 'deleted'
+                ORDER BY id ASC
+                """, this::mapCourse, ownerId);
     }
 
     public Optional<CourseRow> findCourse(long courseId) {
@@ -64,11 +87,16 @@ public class CourseRepository {
         return key.getKey().longValue();
     }
 
-    public Optional<CourseRow> lockClassCourse(long id) {
+    public Optional<CourseRow> lockPdfCourse(long id) {
         return jdbcTemplate.query("""
                 SELECT id, code, name, description, status, visibility FROM courses
-                WHERE id = ? AND visibility = 'class' AND status <> 'deleted' FOR UPDATE
+                WHERE id = ? AND visibility IN ('class', 'personal') AND status <> 'deleted' FOR UPDATE
                 """, this::mapCourse, id).stream().findFirst();
+    }
+
+    public Optional<Long> findKnowledgePointCourse(long pointId) {
+        return jdbcTemplate.queryForList("SELECT course_id FROM knowledge_points WHERE id = ?", Long.class, pointId)
+                .stream().findFirst();
     }
 
     public int updateCourse(long courseId, String name, String description, String status) {

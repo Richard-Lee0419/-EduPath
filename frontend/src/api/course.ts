@@ -1,5 +1,6 @@
 import { apiGet } from "./http";
 import type { Course, KnowledgePoint } from "@/types/api";
+import { appPath } from '@/appPath';
 
 export function getCourses() {
   return apiGet<Course[]>("/courses");
@@ -16,5 +17,13 @@ export function requestedCourseId() {
 }
 
 export function learningCourses(courses: Course[]) {
-  return courses.filter((course) => course.visibility !== 'class' || course.status === 'active');
+  return courses.filter((course) => !isPdfCourse(course) || course.status === 'active');
+}
+
+export function isPdfCourse(course?: Course) {
+  return course?.visibility === 'class' || course?.visibility === 'personal';
+}
+
+export function coursePath(path: string, id: number | null) {
+  return appPath(id ? `${path}?course=${id}` : path);
 }

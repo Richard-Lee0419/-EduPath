@@ -210,14 +210,14 @@ public class QuizService {
         }
         String recommendation = String.join("；", nextActions);
         String studentId = AuthContext.currentStudentId();
-        boolean classCourse = courseAccess.isClassCourse(courseId);
+        boolean pdfCourse = courseAccess.isPdfCourse(courseId);
         courseAccess.requireReadable(courseId);
         long attemptId = quizRepository.saveAttempt(
                 request.quizId(), studentId, request.answers(), score, weakPoints, mistakePatterns, recommendation);
         for (QuestionResult result : questionResults) {
             quizRepository.saveAttemptItem(
                     attemptId, result.questionId(), result.submittedAnswer(), result.correctAnswer(), result.correct());
-            if (!classCourse) {
+            if (!pdfCourse) {
                 quizRepository.updateMastery(studentId, result.knowledgePoint(), result.correct());
             }
             if (!result.correct()) {
@@ -230,7 +230,7 @@ public class QuizService {
             }
         }
         String sourceTaskId = String.valueOf(aiResponse.getOrDefault("task_id", ""));
-        Map<String, Object> profileUpdate = classCourse ? Map.of("updated", false, "scope", "class_course")
+        Map<String, Object> profileUpdate = pdfCourse ? Map.of("updated", false, "scope", "class_course")
                 : profileService.updateAfterQuizResult(score, weakPoints, mistakePatterns, recommendation, sourceTaskId);
         Map<String, Object> pathUpdate = learningPathService.replanAfterEvaluation(
                 courseId,
@@ -278,7 +278,7 @@ public class QuizService {
         String studentId = AuthContext.currentStudentId();
         if (courseId != null) {
             courseAccess.requireReadable(courseId);
-            if (courseAccess.isClassCourse(courseId)) {
+            if (courseAccess.isPdfCourse(courseId)) {
                 return new MasteryResponse(quizRepository.classMastery(studentId, courseId));
             }
         }
@@ -292,8 +292,8 @@ public class QuizService {
         return courseId;
     }
 
-    boolean isClassCourse(int courseId) {
-        return courseAccess.isClassCourse(courseId);
+    boolean isPdfCourse(int courseId) {
+        return courseAccess.isPdfCourse(courseId);
     }
 
     @Transactional
@@ -326,7 +326,7 @@ public class QuizService {
     public void updateQuestionBankStatus(long id, QuestionBankStatusUpdateRequest request) {
         int courseId = quizRepository.findQuestionBankCourse(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "题目不存在: " + id));
-        if ((AuthContext.requirePrincipal().review() || courseAccess.isClassCourse(courseId)) && !courseAccess.canManage(courseId)) {
+        if ((AuthContext.requirePrincipal().review() || courseAccess.isPdfCourse(courseId)) && !courseAccess.canManage(courseId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "题目不存在或当前账号无权访问");
         }
         int updated = quizRepository.updateQuestionBankStatus(id, request.status());

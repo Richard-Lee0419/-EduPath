@@ -24,6 +24,7 @@ class ResourceGenerateRequest(BaseModel):
     difficulty: Difficulty = "medium"
     student_profile: dict[str, object] = Field(default_factory=dict)
     local_only: bool = False
+    course_model_allowed: bool = False
 
 
 class ResourceEvidence(BaseModel):

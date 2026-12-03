@@ -1,0 +1,1 @@
+ALTER TABLE courses ADD COLUMN course_model_allowed BOOLEAN NOT NULL DEFAULT FALSE;

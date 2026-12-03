@@ -61,6 +61,12 @@ public class KnowledgeBaseController {
         return ApiResponse.success(knowledgeBaseService.search(request));
     }
 
+    @GetMapping("/courses/{courseId}/excerpts")
+    @Operation(summary = "预览课程已索引的 PDF 片段")
+    public ApiResponse<List<KnowledgeBaseService.KnowledgeSearchResult>> courseExcerpts(@PathVariable int courseId) {
+        return ApiResponse.success(knowledgeBaseService.courseExcerpts(courseId));
+    }
+
     @GetMapping("/documents")
     @Operation(summary = "查询知识库文档")
     public ApiResponse<List<KnowledgeDocumentRepository.DocumentRow>> documents(

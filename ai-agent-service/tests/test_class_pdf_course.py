@@ -7,7 +7,8 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from app.main import app
-from app.services.llm_gateway import LLMGateway
+from app.rag.lexical_retrieval import CourseQuery
+from app.services.llm_gateway import LLMCallMetadata, LLMGateway, LLMJsonCompletion
 
 
 def _lesson_pdf(*lines: str) -> bytes:
@@ -70,6 +71,9 @@ def test_class_pdf_grounds_learning_flows_with_an_enabled_model_that_never_recei
         assert (hit["document_id"], hit["page"], hit["knowledge_point_id"]) == (document_id, 2, point_id)
         assert client.post("/kb/search", json={**query, "course_id": 4322}).json()["results"] == []
         assert client.post("/kb/search", json={**query, "query": "Tectonic fault"}).json()["results"] == []
+        no_answer = client.post("/tutor/chat", json={**scope, "question": "How does a tectonic fault form?"})
+        assert no_answer.status_code == 422
+        assert no_answer.json() == {"detail": "COURSE_EVIDENCE_NOT_FOUND"}
 
         tutor = client.post("/tutor/chat", json={**scope, "question": "What does spectral calibration use?"})
         assert tutor.status_code == 200, tutor.text
@@ -162,6 +166,119 @@ def test_class_pdf_grounds_learning_flows_with_an_enabled_model_that_never_recei
             assert response.status_code == 200, response.text
             assert {item["document_id"] for item in response.json()["evidence"]} == {general_id}
             assert all(item["page"] == 2 for item in response.json()["evidence"])
+        assert "Course outline.pdf" in selected_quiz.json()["quiz"]["questions"][0]["explanation"]
+
+        compared = client.post("/tutor/chat", json={
+            **scope, "question": "Compare spectral calibration and thermal conduction.",
+        })
+        assert compared.status_code == 200, compared.text
+        answer = compared.json()
+        by_chunk = {item["chunk_id"]: item["document_id"] for item in answer["evidence"]}
+        cited = {by_chunk[chunk] for citation in answer["citations"] for chunk in citation["evidence_chunk_ids"]}
+        assert unrelated_id in cited and cited.intersection({document_id, general_id})
+        assert "reference lamp" in answer["answer_markdown"] and "transfers energy" in answer["answer_markdown"]
+        assert answer["model_runtime"]["call_count"] == 0
     finally:
         for uploaded_id in (document_id, general_id, unrelated_id):
             assert client.delete(f"/kb/documents/{uploaded_id}/vectors", params={"course_id": course_id}).status_code == 200
+
+
+def test_course_query_ignores_a_single_generic_overlap_in_chinese():
+    query = CourseQuery("请问如何计算二叉树高度？")
+    assert not query.match("第六章介绍如何计算卷积神经网络的参数。")
+    assert query.match("二叉树的高度等于左右子树中的最大高度加一。")
+
+
+def test_math_course_query_matches_bilingual_phrases_with_pdf_line_breaks():
+    query = CourseQuery("条件概率和贝叶斯定理怎么用？")
+    assert "conditional probability" in query.match("We start with conditional\nprobability.")
+    assert "bayes theorem" in query.match("Apply Bayes’ theorem to update a belief.")
+    assert not query.match("Probability is assigned to each outcome.")
+    assert "条件概率" in CourseQuery("conditional probability").match("本节介绍条件概率。")
+
+
+def test_authorized_course_plans_original_teaching_content_and_repairs_a_rejected_question(monkeypatch):
+    course_id, document_id = 4330, 9390
+    client = TestClient(app)
+    request = {"course_id": course_id, "local_only": True, "course_model_allowed": True,
+               "knowledge_points": ["Conditional probability"], "difficulty": "basic"}
+    monkeypatch.setattr(LLMGateway, "is_configured", property(lambda _: False))
+    assert client.post("/quiz/generate", json=request).json()["detail"] == "COURSE_MODEL_UNAVAILABLE"
+    upload = client.post("/kb/ingest", json={
+        "course_id": course_id, "document_id": document_id, "knowledge_point": "Conditional probability",
+        "filename": "Probability.pdf", "content_type": "application/pdf", "require_pdf_pages": True,
+        "content_base64": b64encode(_lesson_pdf(
+            "Conditional probability divides the joint probability by the probability of the conditioning event.",
+            "For conditional probability, the conditioning event must have positive probability.",
+        )).decode("ascii"),
+    })
+    assert upload.json()["index_status"] == "indexed"
+    stages: list[str] = []
+    reviews = 0
+
+    def model(_gateway, prompt, context, **_options):
+        nonlocal reviews
+        chunks = context["evidence"]
+        assert all(chunk["document_id"] == document_id and chunk["page"] == 2 for chunk in chunks)
+        assert all(len(chunk["content"]) <= 1000 for chunk in chunks)
+        chunk_id = chunks[0]["chunk_id"]
+        if "课程教学总控" in prompt:
+            stages.append("plan")
+            value = {"plan": {"subject": "概率论", "focus": "条件概率", "objectives": ["从给定子集计算概率"],
+                              "misconceptions": ["误以总体为分母"], "searches": ["conditional probability"],
+                              "evidence_chunk_ids": [chunk_id]}}
+        elif prompt.startswith("你是 QuizAgent"):
+            assert context["teaching_plan"]["focus"] == "条件概率" and "baseline" not in context
+            stages.append("quiz")
+            item = {"question_order": 1, "difficulty": "basic", "knowledge_point": "条件概率",
+                    "stem": "一袋中有 8 个球，其中 4 个是红球。红球中有 3 个带星。从已知是红球的球中随机选一个，带星的概率是多少？",
+                    "options": ["3/8", "1/2", "3/4", "1/4"], "answer": "A" if reviews == 0 else "C",
+                    "explanation": "已知是红球后，分母是 4 个红球，分子是其中带星的 3 个，所以概率是 3/4。",
+                    "evidence_chunk_ids": [chunk_id]}
+            value = {"quiz": {"title": "条件概率应用", "questions": [item]}}
+        elif prompt.startswith("你是独立的 SafetyAgent"):
+            reviews += 1
+            stages.append("quiz_review")
+            passed = context["quiz"]["questions"][0]["answer"] == "C"
+            value = {"review": {"passed": passed, "risk_level": "low", "confidence": 1,
+                                "issues": [] if passed else ["答案字母与计算所得 3/4 不一致"]}}
+        elif prompt.startswith("你是 LectureAgent"):
+            stages.append("lecture")
+            chapter_citations = [chunk["chunk_id"] for chunk in chunks[:3]]
+            content = (
+                "## 学习目标\n学会根据条件改变样本范围，准确找出有利结果。\n"
+                f"## 核心概念\n条件概率描述事件 B 已经发生时事件 A 发生的可能性，B 的概率必须大于零。[{chunk_id}]\n"
+                "$$P(A\\mid B)=\\frac{P(A\\cap B)}{P(B)}$$\n"
+                "## 原创例题\n袋里四个红球有三个带星。已知取到红球，求带星的概率。\n"
+                "### 分步解答\n先将样本范围缩到四个红球，再数出三个带星的红球，结果为 3/4。这是计算条件概率的两个步骤。\n"
+                "## 常见错误\n以所有球数作分母，忽略了题目已经给出的条件。\n"
+                "## 迁移练习\n若五个红球只有两个带星，重新计算条件概率。答案为 2/5。"
+                "\n## 讲义证据\n" + " ".join(f"[{key}]" for key in chapter_citations)
+            )
+            value = {"resource": {"title": "条件概率入门", "resource_type": "lecture", "content": content,
+                                  "summary": "条件概率的定义和练习", "difficulty": "basic",
+                                  "knowledge_points": ["条件概率"], "personalized_reason": "适合基础练习",
+                                  "estimated_minutes": 10, "profile_fingerprint": "",
+                                  "evidence_chunk_ids": chapter_citations}}
+        else:
+            assert "resources" in context
+            stages.append("lecture_review")
+            value = {"review": {"passed": True, "risk_level": "low", "confidence": 1}}
+        return LLMJsonCompletion(value, LLMCallMetadata("test-provider", "fixture", 1))
+
+    monkeypatch.setattr(LLMGateway, "is_configured", property(lambda _: True))
+    monkeypatch.setattr(LLMGateway, "complete_json_with_metadata", model)
+    try:
+        response = client.post("/quiz/generate", json={**request, "question_count": 1})
+        assert response.status_code == 200, response.text
+        assert response.json()["quiz"]["questions"][0]["answer"] == "C"
+        assert stages == ["plan", "quiz", "quiz_review", "quiz", "quiz_review"]
+        response = client.post("/resource/generate", json={**request, "resource_types": ["lecture"]})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["resources"][0]["quality_evaluation"]["gate_passed"]
+        assert "迁移练习" in result["resources"][0]["content"]
+        assert "CourseTeachingPlanner" in result["planned_agents"]
+        assert stages[-3:] == ["plan", "lecture", "lecture_review"]
+    finally:
+        client.delete(f"/kb/documents/{document_id}/vectors", params={"course_id": course_id})

@@ -4,10 +4,11 @@ import type { Course } from '@/types/api';
 export type TeachingCourse = Course & {
   status: 'draft' | 'active' | 'archived';
   class_ids: number[];
+  course_model_allowed: boolean;
   topics: { id: number; name: string }[];
 };
 
-type CourseDraft = { name: string; description: string; topics?: string[] };
+type CourseDraft = { name: string; description: string; topics?: string[]; course_model_allowed: boolean };
 
 const collection = '/teaching-courses';
 
